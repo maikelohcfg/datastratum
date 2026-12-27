@@ -4,6 +4,11 @@ The assistant is optional. Each request DataStratum sends to a model is shown fo
 
 ## Configure AI providers
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/providers-dark.png">
+  <img src="../images/providers-light.png" width="1280" alt="Add provider form with a choice of provider type.">
+</picture>
+
 In the assistant, choose **AI providers…** to add the services that may receive reviewed requests. Choose **Add provider…**, pick a type and enter its base URL. DataStratum never assumes a model: after adding the provider, choose **Load models** to list the models it offers and pick one, then **Save provider**.
 
 - **OpenAI-compatible** covers OpenAI (`https://api.openai.com/v1`), OpenRouter, LM Studio and Ollama's `/v1` endpoint. Remote services need HTTPS and an API key. A literal loopback address such as `http://127.0.0.1:1234/v1` takes an optional key and is labelled **Local endpoint**: DataStratum cannot see where such a server forwards requests.
@@ -16,6 +21,11 @@ In the assistant, choose **AI providers…** to add the services that may receiv
 Every provider that sends data off this device is labelled **Leaves this device** in the provider list, the recipient menu and each review; Codex is also labelled **Experimental**. **Local providers only** hides every off-device provider wherever a request is reviewed. Under that setting only an Ollama server on this computer, added with the Ollama type, counts as local, because DataStratum checks its model before every request; a **Local endpoint** is refused. Each turn still starts with **Local endpoints only** selected, and sending to an off-device provider requires enabling remote selection and reviewing its exact request. [Verification](../verification/ai-providers.md)
 
 ## Review an AI request about a PostgreSQL table
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/assistant-dark.png">
+  <img src="../images/assistant-light.png" width="1280" alt="Prepare an assistant turn for the orders table before sending a request.">
+</picture>
 
 In a saved PostgreSQL connection, select a base table in Explorer and choose **Configure one turn**. Choose up to three columns, the recipient and the question. Expand **Inspect complete disclosure** to see the exact JSON body and byte count. **Send first request once** sends the prompt and selected identifiers to the displayed model. If the provider asks for `describe_object`, **Allow one metadata read** reads the selected column definitions locally. Review the second request, then choose **Send metadata once** or **Keep result local**. The tool reads catalog entries only. Returned text is displayed in the assistant.
 
@@ -36,7 +46,17 @@ DataStratum checks the effective PostgreSQL permissions for each turn. The metad
 
 While a reviewed request is in flight, **Received so far · not yet checked** shows the reply text as it arrives. That text is incomplete and unchecked: the desktop validates the complete reply before the turn continues, and the settled turn replaces it. **Stop waiting** discards it and, after dispatch, still ends the turn as delivery unconfirmed. Under the panel, the provider report shows what the provider stated about this turn: input and output tokens, remaining requests and tokens with their reset time where the provider reports rate limits, and after a failed request its HTTP status, the wait it asked for and a fixed error code. Provider error text is never shown. Ollama requests ask for a streamed reply, which you can read in the reviewed body as `"stream":true`.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/assistant-review-dark.png">
+  <img src="../images/assistant-review-light.png" width="1280" alt="Review first request showing the selected columns, prompt and an option to inspect the full disclosure.">
+</picture>
+
 ## Draft a query with the assistant
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/assistant-draft-dark.png">
+  <img src="../images/assistant-draft-light.png" width="1280" alt="Drafted SELECT statement ready to open in an SQL editor.">
+</picture>
 
 Select a base table in a saved PostgreSQL connection and open **Configure one turn**. Set **Assistant task** to **Draft a query**, choose up to three columns and the recipient, and describe the query you want. The turn then runs exactly like the metadata turn above: **Review first request**, **Send first request once**, **Allow one metadata read**, review the second request and **Send metadata once**. The model receives the same content as a metadata turn, with one difference you can read in each review: its instructions ask for a single PostgreSQL `SELECT` over the selected columns. A provider can also answer the first request without asking for the metadata read. The turn then ends after one request and no read, and **Drafted query** says the statement was written from the selected names alone.
 
@@ -45,6 +65,11 @@ If the reply is exactly one `SELECT` statement, the assistant shows it under **D
 DataStratum checks the reply's form, not its meaning. It offers the editor only for a single statement of at most 4 KiB that parses as a `SELECT` and contains none of the words `INSERT`, `UPDATE`, `DELETE`, `MERGE`, `INTO` or `SHARE`, so `SELECT … INTO`, row-locking clauses and data-changing `WITH` clauses stay text. Control, invisible format and bidirectional characters, such as a soft hyphen or a tag character, are refused, so the text shown is the text opened. Any other reply is shown as plain text with no editor action. The statement has not been run or checked against the database: it can name a column that does not exist, and a `SELECT` can still call a function that changes data. This turn uses the `ds_ai_meta` privileges described above and reads no rows.
 
 ## Explore related tables with the assistant
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/assistant-explore-dark.png">
+  <img src="../images/assistant-explore-light.png" width="1280" alt="Selecting related tables to include in the next assistant request.">
+</picture>
 
 Select a base table in a saved PostgreSQL connection and open **Configure one turn**. Set **Assistant task** to **Explore related tables**. Picking this task is what lists the tables of the opened table's schema: opening the assistant does not read that list. It holds the tables that both your login and `ds_ai_meta` can see. Choose up to eight of them that the assistant may describe; the opened table is selected to begin with. Under the list, the form says how many tables the schema has and that the provider may ask for all of their names during the turn, including tables you do not select. **Review first request** shows the exact body: your question, the schema name, the approved table names and three tools.
 
@@ -63,6 +88,11 @@ When the provider answers, you can ask one follow-up question. **Review follow-u
 This task uses the `ds_ai_meta` privileges described above, on every table it should describe. It reads catalog entries only: no rows, no statistics, no comments. It is not offered with the Codex provider, where it has not been exercised.
 
 ## Review a proposed PostgreSQL index
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/assistant-index-dark.png">
+  <img src="../images/assistant-index-light.png" width="1280" alt="An index proposal showing the SQL, estimated plan and approval status.">
+</picture>
 
 Select a base table in a saved PostgreSQL connection and open **Configure one turn**. Set **Assistant task** to **Investigate a query for an index**. Choose three distinct columns for the returned value, bigint equality filter and descending order. Enter the filter value. The query asks PostgreSQL to estimate the first five matching rows. The first request review includes the identifiers and the filter value. **Allow one estimated plan** reads the selected definitions and runs `EXPLAIN` in a separate read-only session. **Send plan once** releases the reviewed estimate to the selected model.
 

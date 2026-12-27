@@ -264,7 +264,7 @@ export async function verifyDuckdbSources(browser, origin, watch) {
   } finally {await page.close();}
 }
 
-function writableHost() {
+export function writableHost() {
   const original=window.__TAURI_INTERNALS__.invoke;
   let snapshot;
   window.writeCalls=[];

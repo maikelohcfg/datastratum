@@ -1,3 +1,4 @@
+import { HelpButton } from "./context-help";
 import { useContext, useLayoutEffect, useRef, useState } from "react";
 import { WorkspaceKey } from "./native";
 import type { DuckdbSourceChoice } from "../../../packages/contracts/src/index";
@@ -94,9 +95,9 @@ export function DuckdbSourceSheet({ startKind, occupied, opened, close, back }: 
     }
   }
   return <>
-    <header className="sheet-head"><span className="title-icon"><Icon name="database"/></span>
+    <header className="sheet-head" data-guide={issue ? "fileHelp" : kind === "parquet" ? "parquet" : "duckdb"}><span className="title-icon"><Icon name="database"/></span>
       <div><small>DuckDB</small><h1 id="sheet-title">Open local source</h1></div>
-      <button id="close-profile" className="icon-button" disabled={pending} aria-label="Close dialog" onClick={close}><Icon name="close"/></button>
+      <HelpButton/><button id="close-profile" className="icon-button" disabled={pending} aria-label="Close dialog" onClick={close}><Icon name="close"/></button>
     </header>
     <div className="sqlite-sheet-body">
       <fieldset className="duck-source-options" disabled={pending}><legend>Source</legend>

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 
-function analyticsHost() {
+export function analyticsHost() {
   window.isTauri=true;
   const fixture=window.analysisFixture={calls:[],cancellable:false,completionWins:false,lose:null,nextError:"",cancelPicker:false,statusOffline:false,holdStatus:false,release:null};
   const uid=()=>crypto.randomUUID(), clone=structuredClone;

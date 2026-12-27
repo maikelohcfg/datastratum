@@ -30,7 +30,7 @@ export function AppearanceButton(){
   }
   return <><button type="button" className="rail-button" title="Theme" aria-haspopup="dialog" onClick={()=>setOpen(true)}>
     <Icon name="appearance"/><span>Theme</span></button>
-    {open && <TableDialog compact title="Appearance" close={()=>setOpen(false)} footer={<button type="button" className="td-primary" onClick={()=>setOpen(false)}>Done</button>}>
+    {open && <TableDialog compact guide="appearance" title="Appearance" close={()=>setOpen(false)} footer={<button type="button" className="td-primary" onClick={()=>setOpen(false)}>Done</button>}>
       <fieldset className="appearance-options"><legend>Cobalt theme</legend>{(["system","light","dark"] as const).map(value=><label key={value}>
         <input type="radio" name="workbench-appearance" checked={mode===value} onChange={()=>pick(value)}/>{value==="system"?"Use system appearance":value==="dark"?"Dark":"Light"}</label>)}</fieldset>
       {issue && <p role="status">{issue}</p>}</TableDialog>}</>;

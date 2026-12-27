@@ -1,3 +1,4 @@
+import type { GuideTopic } from "./context-help";
 import { useExplorerMatches } from "./explorer-search";
 import { searchCommands, type Command } from "./command-search";
 export type { Command } from "./command-search";
@@ -104,7 +105,8 @@ export function navigateTabs(event: KeyboardEvent<HTMLDivElement>, root: HTMLEle
   tabs[next].click();
 }
 
-export function CommandPalette({ commands, dismiss, title, search = "Search commands", placeholder, dataOnly, fallback }: {
+export function CommandPalette({ commands, dismiss, title, search = "Search commands", placeholder, dataOnly, fallback, guide = "navigation" }: {
+  guide?: GuideTopic;
   commands: Command[];
   dismiss: () => void;
   title?: string;
@@ -160,7 +162,7 @@ export function CommandPalette({ commands, dismiss, title, search = "Search comm
     buttons[next].focus();
   }
   return (
-    <dialog ref={dialog} className="command-palette" aria-label={title ?? "Command palette"} onKeyDown={onKey}
+    <dialog data-guide={guide} ref={dialog} className="command-palette" aria-label={title ?? "Command palette"} onKeyDown={onKey}
       onCancel={event => { event.preventDefault(); dismiss(); }}
       onClick={event => { if (event.target === event.currentTarget) dismiss(); }}>
       <div className="palette-content">

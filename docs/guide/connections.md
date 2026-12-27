@@ -4,12 +4,27 @@ Open a server through a saved connection profile, choose its encryption and logi
 
 ## Work with several connections
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/connection-chooser-dark.png">
+  <img src="../images/connection-chooser-light.png" width="1280" alt="New connection showing the server engines and local files you can open.">
+</picture>
+
 1. On a new workspace, choose your engine on **Home**. In an existing workspace, use **New connection** in Explorer. Enter the host first, check the port and initial database, then select the authentication and transport your server requires. Check the suggested profile name and environment.
 2. For password authentication, choose **Enter password…** and verify the target in the native window. Use **Transport & trust** for a private CA or SSH where supported. Resolve any trust or credential prompts before connecting.
 3. Choose **Save and connect** to save this profile locally and open its session. **Save profile** only saves the settings. **Test connection** checks the target in a temporary session. A failed connection can leave a saved profile. Review that profile before retrying.
 4. Choose the table, view or collection on the connected Home screen to read its first page. You can also search the loaded names and press **Enter** on a single match. For Redis and Valkey, **Browse keys** starts one scan. Connecting alone can read catalog metadata. It does not open a row, document or value.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/connection-test-dark.png">
+  <img src="../images/connection-test-light.png" width="1280" alt="SQL Server settings and successful connection test with negotiated encryption.">
+</picture>
+
 When returning, select the saved connection on Home or choose **Connect** in Explorer. With many profiles, filter the Home list by name, engine or environment. Check the target before you connect. If setup needs attention, choose **Edit profile**.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/saved-profiles-dark.png">
+  <img src="../images/saved-profiles-light.png" width="1280" alt="Two saved profiles for localhost, distinguished by port and environment.">
+</picture>
 
 Right-click a connection or use **…** or **Shift+F10** to manage it. Disconnect before changing the profile, renaming it or removing it. **Remove saved connection** asks for confirmation before it removes the local profile and its attached credential. The database and its contents stay intact.
 
@@ -54,6 +69,11 @@ Connect to a saved server once, then open any database your account can access f
 
 **Enter password…** opens the operating system’s protected password field for the displayed database target. Choose device storage or **This session only**. A new or edited draft shows **Credential ready for this target** until you save it. An unchanged saved profile can receive an immediate credential update or a session-only override that expires when the app exits. When the profile reports **Credential outcome unconfirmed**, choose **Check status** to reconcile the original native item.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/postgresql-connection-dark.png">
+  <img src="../images/postgresql-connection-light.png" width="1280" alt="PostgreSQL profile with shop as the initial database, a reader login and verified TLS.">
+</picture>
+
 ## Use a saved MySQL or MariaDB profile
 
 1. In **Explorer → New connection**, choose **MySQL** or **MariaDB**. Enter the hostname, port and database user, plus an initial database if desired. The default port is 3306.
@@ -61,6 +81,11 @@ Connect to a saved server once, then open any database your account can access f
 3. For password authentication, choose **Enter password…** and verify the family, endpoint, database and account in the protected prompt. Choose device storage or **This session only**. A session credential expires when you quit the app.
 4. **Test connection** opens a temporary connection with the selected encryption. Expand **Identity details** to inspect the server’s version, distribution comment and selected database. Unknown or conflicting software identity, another database family, or a different selected database blocks admission. The diagnostic includes the native database code and SQLSTATE when available.
 5. **Save and connect** stores the settings locally, opens a fresh session and repeats the checks. The connection receipt shows the server-reported software, hostname, account and saved revision. Choose **Connection profile → Disconnect** to close the session.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/mysql-connection-dark.png">
+  <img src="../images/mysql-connection-light.png" width="1280" alt="MySQL connection with the target database and server identity check in the connection path.">
+</picture>
 
 ## Connect to SQL Server
 
@@ -77,6 +102,11 @@ If you left the initial database blank, choose an accessible database on Home. Y
 
 If another app instance changes this profile, reload its current revision before testing or connecting again. A read tied to the earlier revision expires, including its cached document details.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/mongodb-connection-dark.png">
+  <img src="../images/mongodb-connection-light.png" width="1280" alt="MongoDB connection showing how Same as database matches the authentication database to orders.">
+</picture>
+
 ## Use a saved Redis or Valkey profile
 
 1. In **Explorer → New connection**, choose **Redis** or **Valkey**. Enter the profile name, environment, hostname and port. Choose the authentication mode and optionally enter an initial logical database. A fresh connection starts in DB 0. A nonzero index requires permission to run `SELECT` on the standalone server.
@@ -84,6 +114,11 @@ If another app instance changes this profile, reload its current revision before
 3. For an ACL login, choose **Enter password…**. Check the engine, endpoint, database, ACL user and trust shown in the protected window. Choose device storage or **This session only**. A session credential must be entered again after restarting the app.
 4. To check the profile first, choose **Test connection**. A successful test closes its temporary connection. If the server permits `INFO server`, the receipt shows its reported engine and version. If the command returns `NOPERM`, the receipt identifies the engine as configured only. A server that identifies as a different engine or rejects the requested database cannot connect.
 5. Choose **Save and connect** and check the logical database on Home. Choose **Browse keys** to read the first batch of names. Open the saved profile in Explorer to review the connected target and disconnect. Changes to the endpoint, ACL user, transport or CA require a matching credential.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/redis-connection-dark.png">
+  <img src="../images/redis-connection-light.png" width="1280" alt="Redis profile showing logical database 0, the ACL user and the password prompt button.">
+</picture>
 
 ## Route a MySQL, MariaDB, MongoDB, Redis or Valkey profile through SSH
 
@@ -93,6 +128,11 @@ Saved MySQL, MariaDB, MongoDB, Redis and Valkey profiles can use the same bastio
 2. In **Transport & trust**, turn on **Use bastion** and enter the bastion host, SSH port and SSH user. Load the SSH login key into your local SSH agent. DataStratum asks the agent for a public-key login only. It does not take SSH passwords or key files.
 3. Choose **Test connection**. On first use, the receipt shows the bastion’s ED25519 fingerprint. Compare it with one obtained independently from the bastion administrator, enter it and choose **Compare and trust this host**. The pin covers that bastion host and port on this device, for every profile that uses it.
 4. Test again, then save. **Connect** opens the workspace through the bastion.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/ssh-dark.png">
+  <img src="../images/ssh-light.png" width="1280" alt="Transport and trust settings with Use bastion selected and the SSH host and user filled in.">
+</picture>
 
 Each database session opens its own private OpenSSH channel. This includes MySQL and MariaDB query and Data tabs and their control connections, SQL Server TDS sessions, MongoDB’s monitoring and pooled connections, and every Redis or Valkey socket. When using verified TLS, the driver checks the certificate against the profile’s database hostname and CA. MongoDB connects to the one saved server only, so topology discovery cannot reach other hosts through the bastion. A changed bastion key blocks every new session with **SSH host key changed** until you review the profile. If the bastion drops, the affected session reports a connection failure. Nothing is resent automatically. Disconnecting or quitting closes the session’s channels and its private loopback listener.
 

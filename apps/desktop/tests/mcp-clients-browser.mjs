@@ -108,7 +108,13 @@ function bridge() {
         if (f.loseReply) throw Error("Reply lost");
       }
       // The revoke answers nothing; the page reads the state after it.
-      if (op === "revoke") { c.status="revoked"; c.connected=false; view.activity.push("registration revoked"); f.afterRevoke=true; return null; }
+      if (op === "revoke") {
+        c.status="revoked"; c.connected=false; view.activity.push("registration revoked"); f.afterRevoke=true;
+        // The panel polls once per second. Only disconnect after the simulated
+        // revoke completes so a poll cannot remove the confirmation mid-click.
+        if (f.disconnectAfterRevoke) { f.disconnectAfterRevoke=false; f.unavailable=true; }
+        return null;
+      }
     }
     return structuredClone(view);
   }};
@@ -332,7 +338,7 @@ export async function verifyMcpClients(browser, origin, watch) {
     await b("Revoke client access…").waitFor();
     // The revoke is carried out but the state read after it fails: the panel says the revoke
     // was carried out, never that it failed, and shows no client until a refresh.
-    await p.evaluate(()=>{window.mcpFixture.unavailable=true;});
+    await p.evaluate(()=>{window.mcpFixture.disconnectAfterRevoke=true;});
     await b("Revoke client access…").click();await b("Revoke access").click();
     await p.getByText("The revoke was carried out, but the list could not be refreshed. Refresh to see the current state.").waitFor();
     await h("Client status unavailable").waitFor();

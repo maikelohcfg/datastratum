@@ -38,6 +38,7 @@ fn main() {
     }
     let manifest = tauri_build::AppManifest::new().commands(&[
         "shell_ready",
+        "open_user_guide",
         "workbench_context",
         "workspaces_list",
         "workspace_open",

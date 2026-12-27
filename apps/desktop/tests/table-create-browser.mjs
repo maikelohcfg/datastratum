@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 
 // Exercise table creation through the desktop's native command surface. The PostgreSQL
 // fixture (crates/postgres/tests/designer_fixture.py) proves the statements themselves.
-function bridge() {
+export function bridge() {
   window.isTauri=true;
   const schema="dispatch",taken="Shipment Items";
   const target={connectionId:"profile-A",connectionRevision:3,sessionId:crypto.randomUUID(),schema,database:"fixture_db",connectionName:"Fixture staging",

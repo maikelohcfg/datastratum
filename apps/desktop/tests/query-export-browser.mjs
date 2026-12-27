@@ -1,11 +1,7 @@
 import assert from "node:assert/strict";
 import { installSqlFixture } from "../scripts/sql-workspace-browser.mjs";
 
-export async function verifyQueryExport(browser, origin, watch) {
-  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
-  watch(page);
-  await page.addInitScript(installSqlFixture);
-  await page.addInitScript(() => {
+export function queryExportHost() {
     const timer = setInterval(() => {
       const bridge = window.__TAURI_INTERNALS__;
       if (!bridge?.invoke) return;
@@ -44,7 +40,13 @@ export async function verifyQueryExport(browser, origin, watch) {
         return job;
       };
     }, 0);
-  });
+}
+
+export async function verifyQueryExport(browser, origin, watch) {
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  watch(page);
+  await page.addInitScript(installSqlFixture);
+  await page.addInitScript(queryExportHost);
   await page.goto(origin);
   const button = name => page.getByRole("button", { name, exact: true });
   const calls = () => page.evaluate(() => window.queryExportCalls);

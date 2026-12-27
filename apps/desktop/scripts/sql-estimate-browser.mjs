@@ -17,7 +17,7 @@ const runs = page => calls(page, "editor_start");
 
 // The worker, wire protocol and real planner have separate PostgreSQL tests.
 // This bridge controls arrival order and uses exact structural wire values.
-function installEstimateFixture() {
+export function installEstimateFixture() {
   const plans = new Map();
   const node = (nodeType, startupCost, totalCost, rows, width, children = [], extra = {}) =>
     ({ nodeType, startupCost, totalCost, rows, width, operation: null, relation: null, index: null, children, ...extra });

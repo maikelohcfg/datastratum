@@ -2,13 +2,18 @@
 
 Use **Sample shop** to try DataStratum with fictional data. It runs on your computer in a temporary SQLite database. You can finish the walkthrough without writing SQL or setting up a server.
 
-If you haven't opened DataStratum yet, [run the desktop from source](../README.md#run-the-desktop-from-source). This is a technical preview. Use disposable data for evaluation.
+If you haven't opened DataStratum yet, [choose an installer](guide/install.md). This is a technical preview. Use disposable data for evaluation.
 
 ## Find the two shipped orders
 
 1. On Home, choose **Try a sample database**, then **View orders**. You should see six orders. **Find a command** also offers **Try a sample database**.
 2. Choose **Filter rows**. In the first filter, choose the **status** column and leave the comparison at equals.
 3. Enter `Shipped` and choose **Apply filter**. Only orders **101** and **103** match.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/sample-shop-orders-dark.png">
+  <img src="images/sample-shop-orders-light.png" width="1280" alt="Sample shop filtered to the two shipped orders, 101 and 103.">
+</picture>
 
 **Using the keyboard?** On Home, press **Tab** to reveal **Skip to workspace** and **Enter** to move into Home. Tab to **Try a sample database** and press **Enter**. Then tab to **View orders** and press **Enter**. From the first cell, move right twice to **Shipped**. Press **Shift+F10**, use the arrow keys to choose **Filter by this value…** and press **Enter**. Check the filter and choose **Apply filter**. **Escape** closes the filter without applying it.
 
@@ -34,6 +39,11 @@ Order **101 disappears from the filtered list**. It's still in the table. Remove
 In **Explorer**, choose **Database diagram** under **Sample shop**. The four cards stand for tables. The three arrows show how rows refer to one another. Select the connector from `orders.customer_id` to `customers.id` to inspect that relationship.
 
 Drag a card by its header to move it. **Fit visible tables** adjusts the zoom. **Show related tables** focuses on a table's neighbors. **Back to catalog diagram** returns to the wider view. Moving cards changes the layout only. Database changes have their own **Edit structure** controls and review.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/sample-shop-diagram-dark.png">
+  <img src="images/sample-shop-diagram-light.png" width="1280" alt="The orders table linked to customers and order_items in the sample shop diagram.">
+</picture>
 
 ### Optional query
 

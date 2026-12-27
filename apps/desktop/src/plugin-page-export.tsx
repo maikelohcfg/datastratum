@@ -18,7 +18,7 @@ export default function PluginPageExport({source,close,manage}:{source:PluginSou
     try{await fn();}catch(e){if(live.current){setReview(null);setIssue(nativeMessage(e,"The plugin action was not confirmed. Check the local output and plugin receipts."));}}
     finally{working.current=false;if(live.current)setBusy(false);}};
   const run=runs.find(r=>r.id===runId),quit=()=>{if(!working.current)close();};
-  return <TableDialog title={run?"Plugin export receipt":"Export this result page"} subtitle={"Statement "+(source.statement+1)+" · Page "+(source.index+1)}
+  return <TableDialog guide="formatters" title={run?"Plugin export receipt":"Export this result page"} subtitle={"Statement "+(source.statement+1)+" · Page "+(source.index+1)}
     close={quit} className="plugin-export-dialog" footer={<>
       <button className="port-button" autoFocus disabled={busy} onClick={quit}>{run?"Close receipt":"Close"}</button>
       {!run && !review && installed && <button className="port-button td-primary" disabled={busy || !ready} onClick={()=>void act(async()=>{

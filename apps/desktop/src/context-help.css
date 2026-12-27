@@ -1,0 +1,17 @@
+.rail .rail-help { margin-top: auto; }
+.rail .rail-help + .shortcut-settings { margin-top: 0; }
+.context-help .td-dialog-content { font-size: 14px; line-height: 1.5; }
+.context-help label { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; color: var(--sub); }
+.context-help select {
+  font: inherit; flex: 1; min-width: 160px; border: 1px solid var(--line); border-radius: 4px;
+  color: var(--ink); background: var(--paper); padding: 6px;
+}
+.context-help h3 { font-size: 17px; margin-top: 20px; }
+.context-help ol { padding-inline-start: 22px; margin-block: 10px; }
+.context-help li { padding-left: 4px; margin-block: 8px; }
+.context-help li::marker { color: var(--action); font-weight: bold; }
+.context-help p { margin-top: 12px; font-size: 12px; color: var(--sub); }
+.context-help code { font: 12px/1.5 var(--mono); color: var(--action); overflow-wrap: anywhere; user-select: all; }
+@media (max-height: 660px) {
+  .rail .rail-button { min-height: 44px; margin-bottom: 2px; gap: 2px; }
+}

@@ -1,3 +1,4 @@
+import { ContextHelp } from "./context-help";
 import { lazy, Suspense, useContext, useEffect, useRef, useState } from "react";
 import {initializeAppearance} from "./appearance";
 import { isTauri } from "@tauri-apps/api/core";
@@ -260,4 +261,4 @@ initializeAppearance();
 if (isTauri()) startPage().catch(() => {});
 const container = document.getElementById("root");
 if (!container) throw new Error("Missing desktop root element");
-createRoot(container).render(<PageStart><LaunchSurface/><WindowCloseReview/><ScheduleClose/><AiRequestNotices/><UsageStatisticsPrompt/></PageStart>);
+createRoot(container).render(<PageStart><LaunchSurface/><WindowCloseReview/><ScheduleClose/><AiRequestNotices/><UsageStatisticsPrompt/><ContextHelp/></PageStart>);

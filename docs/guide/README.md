@@ -2,6 +2,13 @@
 
 This guide describes the DataStratum desktop app task by task. New to DataStratum? Start with [getting started](../getting-started.md), which uses a temporary sample shop and needs no server.
 
+- [Install and update](install.md) · [Find your way around](navigation.md) · [Troubleshooting](troubleshooting.md) · [Release guides](versions.md)
+- SQL servers — [PostgreSQL](../engines/postgresql.md), [MySQL](../engines/mysql.md), [MariaDB](../engines/mariadb.md), [SQL Server](../engines/sql-server.md)
+- Documents and keys — [MongoDB](../engines/mongodb.md), [Redis](../engines/redis.md), [Valkey](../engines/valkey.md)
+- Local data — [SQLite](../engines/sqlite.md), [DuckDB](../engines/duckdb.md), [Parquet](../engines/parquet.md)
+
+Screenshots show fictional data in the built desktop interface using simulated connections. Available controls vary by version, permissions, engine and window size.
+
 | Page | What it covers |
 | --- | --- |
 | [Connect to databases](connections.md) | Saved connection profiles for every server engine, encryption and login, several open connections, SSH bastions, closing windows with unfinished work. |

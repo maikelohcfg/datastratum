@@ -1,3 +1,4 @@
+import { showGuide } from "./context-help";
 import { isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
@@ -18,7 +19,8 @@ const ExportHistory = lazy(() => import("./export-jobs").then(module => ({ defau
 const ExportDetails = lazy(() => import("./export-jobs").then(module => ({ default: module.ExportDetails })));
 
 export function mergeCommands(local: Command[], global?: Command[]) {
-  if (!global) return local;
+  // Standalone engine windows have no shared shell to supply the guide.
+  if (!global) return [...local, { label: "Workbench guide", run: () => requestAnimationFrame(showGuide) }];
   // Each engine names its own editor and libraries. Keep their local action
   // and avoid showing two indistinguishable commands for the same task.
   const key = (label: string) => {
@@ -176,7 +178,7 @@ export function ActivityNavigation({ activity, openMovement, children, attention
       <ExportHistory store={activity.exports} detailsOnSelect/>
       {activity.exports.detailsId && <ExportDetails store={activity.exports}/>}
     </Suspense>
-    <section aria-label="Transfer receipts">
+    <section data-guide-panel="activity" aria-label="Transfer receipts">
       <h2 className="side-section">Transfer receipts</h2>
       {activity.error && <p className="side-note" role="status">Couldn’t refresh transfer receipts.</p>}
       {!activity.error && !activity.receipts.length && <p className="side-note">No transfers recorded.</p>}
@@ -200,7 +202,9 @@ export function useNativeWorkbenchMenu(enabled: boolean, dispatch: (command: str
     let live = true;
     let remove: (() => void) | undefined;
     void listen<string>("workbench-menu", ({ payload }) => {
-      if (live && typeof payload === "string" && !document.querySelector("dialog[open]")) dispatchRef.current(payload);
+      if (!live || typeof payload !== "string") return;
+      if (payload === "tool-guide") showGuide();
+      else if (!document.querySelector("dialog[open]")) dispatchRef.current(payload);
     }, { target: workbenchWindowLabel() }).then(unlisten => {
       if (live) remove = unlisten; else unlisten();
     }).catch(() => {});

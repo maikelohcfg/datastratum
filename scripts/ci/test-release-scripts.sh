@@ -14,6 +14,25 @@ python=${PYTHON:-python3}
 fail() { echo "FAIL: $*" >&2; exit 1; }
 refuse() { if "$@" > "$sandbox/out" 2>&1; then cat "$sandbox/out" >&2; fail "expected a refusal: $*"; fi; }
 
+# The isolated Linux package installs the full frozen workspace. Check the
+# archive itself so a new pnpm patch cannot silently disappear from the build.
+"$python" - "$root" "$sandbox" <<'PY'
+import json
+from pathlib import Path
+import runpy
+import sys
+import tarfile
+
+root, sandbox = map(Path, sys.argv[1:])
+smoke = runpy.run_path(str(root / "infrastructure/linux-smoke/check.py"))
+smoke["snapshot"](sandbox)
+with tarfile.open(sandbox / "source.tar") as source:
+    manifest = json.load(source.extractfile("package.json"))
+    for patch in manifest.get("pnpm", {}).get("patchedDependencies", {}).values():
+        if patch not in source.getnames() or source.extractfile(patch).read() != (root / patch).read_bytes():
+            sys.exit(f"Missing or stale pnpm patch in Linux build: {patch}")
+PY
+
 # --- Version files ---------------------------------------------------------
 tree="$sandbox/tree"
 (cd "$root" && git ls-files Cargo.toml Cargo.lock package.json apps/desktop/package.json \

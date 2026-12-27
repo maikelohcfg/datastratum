@@ -16,7 +16,8 @@ import uuid
 ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
 ROOT_INPUTS = {"Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "package.json",
-               "pnpm-lock.yaml", "pnpm-workspace.yaml", "LICENSE", "NOTICE", "scripts/prepare_duckdb.py", "scripts/tauri.mjs",
+               "pnpm-lock.yaml", "pnpm-workspace.yaml", "patches/vitepress@1.6.4.patch",
+               "LICENSE", "NOTICE", "scripts/prepare_duckdb.py", "scripts/tauri.mjs",
                "scripts/linux-package.mjs", "crates/duckdb-native-sys/THIRD-PARTY-NOTICES.txt",
                "licenses/THIRD-PARTY-RUST.txt"}
 DESKTOP_INPUTS = {"package.json", "index.html", "tsconfig.json", "vite.config.ts", "src-tauri/build.rs",

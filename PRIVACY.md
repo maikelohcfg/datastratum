@@ -1,6 +1,6 @@
 # DataStratum privacy policy
 
-Last changed: 25 December 2026.
+Last changed on 27 December 2026.
 
 This policy covers the DataStratum desktop app: the installers on the project's [Releases page](https://github.com/maikelohcfg/datastratum/releases) and the DataStratum package in the Microsoft Store. Both come with the `datastratum` command-line tool and the `datastratum-mcp` companion. DataStratum is published by the DataStratum project, which the repository owner, [maikelohcfg](https://github.com/maikelohcfg) on GitHub, maintains.
 
@@ -47,6 +47,7 @@ The choice about usage statistics and the installation ID are kept in `usage-sta
   - If you use the Codex app server, DataStratum starts your own Codex CLI, which handles its connection to OpenAI under your Codex account.
 - **Assistants connected over MCP.** An assistant such as Codex or Claude Code gets nothing until you pair it, or until you choose to trust it. Neither pairing nor trust shares a database: you then choose what the assistant may see.
 - **Exports and backups.** These go to the files you choose.
+- **Online help.** F1 and the short instructions work locally. If you choose **Open guide in browser**, DataStratum gives your browser a public GitHub Pages address for that topic. It adds no connection details, identifiers, SQL, error messages or data. The browser requests the page from GitHub. [GitHub Pages logs visitor IP addresses for security](https://docs.github.com/en/pages/getting-started-with-github-pages/what-is-github-pages). Guide search runs locally in your browser.
 
 ## Usage statistics
 

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 
 // The installed desktop test opens native databases. This bridge makes delayed
 // renderer replies and each explicit recovery decision deterministic.
-function transferBridge() {
+export function transferBridge() {
   window.isTauri = true;
   const source = {profileId:"source",revision:2,name:"Development",database:"postgres",schema:"public",table:"customers",role:"reader",host:"postgres.invalid",port:5432,version:"16.16"};
   const dest = {profileId:"dest",revision:3,name:"Reporting",database:"reporting",schema:"reporting",table:"",role:"writer",host:"mysql.invalid",port:3306,version:"8.4.13"};

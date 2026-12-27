@@ -2,7 +2,7 @@ import { checkSqlRoom } from "./sql-room.mjs";
 import assert from "node:assert/strict";
 import {sourceHost} from "./duckdb-source-browser.mjs";
 
-function editorHost() {
+export function editorHost() {
   const upstream=window.__TAURI_INTERNALS__.invoke, docs=new Map(), opens=new Map();
   const f=window.duckSql={calls:[],slow:false,limited:false,hold:"",resume:null,lose:false};
   const copy=structuredClone;

@@ -3,11 +3,7 @@ import { verifyExportHistory } from "../tests/export-history-browser.mjs";
 
 // Faults at the native boundary exercise the bundled renderer. Real writes and
 // OS file picker checks use the project-owned packaged PostgreSQL fixture.
-export async function verifyExports(browser, origin, watch) {
-  await verifyExportHistory(browser, origin, watch);
-  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
-  watch(page);
-  await page.addInitScript(() => {
+export function exportFixture() {
     window.isTauri = true;
     const target = {
       connectionId: "export-profile",
@@ -238,7 +234,13 @@ export async function verifyExports(browser, origin, watch) {
         throw Error("Unexpected fixture command " + command);
       },
     };
-  });
+}
+
+export async function verifyExports(browser, origin, watch) {
+  await verifyExportHistory(browser, origin, watch);
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  watch(page);
+  await page.addInitScript(exportFixture);
   const button = name => page.getByRole("button", { name, exact: true });
   const setup = () => page.getByRole("dialog", { name: "Export table", exact: true });
   const dock = () => page.getByRole("region", { name: "Background jobs", exact: true });

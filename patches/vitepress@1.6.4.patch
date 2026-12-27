@@ -1,0 +1,132 @@
+diff --git a/dist/client/theme-default/components/VPLocalSearchBox.vue b/dist/client/theme-default/components/VPLocalSearchBox.vue
+index 951a7536c4206bf7c8d4b9473220bcb6bea230d4..d9c01b7f718d27e92b283ba9e5e19eec47a8e7ba 100644
+--- a/dist/client/theme-default/components/VPLocalSearchBox.vue
++++ b/dist/client/theme-default/components/VPLocalSearchBox.vue
+@@ -62,4 +62,6 @@ interface Result {
+ const vitePressData = useData()
++const opener = inBrowser ? document.activeElement : null
+ const { activate } = useFocusTrap(el, {
+   immediate: true,
++  returnFocusOnDeactivate: false,
+   allowOutsideClick: true,
+@@ -338,3 +340,11 @@ onKeyStroke('Enter', (e) => {
+-onKeyStroke('Escape', () => {
++function dismissSearch() {
+   emit('close')
+-})
++  nextTick(() => {
++    const target = opener instanceof HTMLElement && opener.isConnected && opener !== document.body
++      ? opener
++      : document.querySelector<HTMLElement>('#local-search button')
++    target?.focus({ preventScroll: true })
++  })
++}
++
++onKeyStroke('Escape', dismissSearch)
+@@ -418,9 +428,7 @@ function onMouseMove(e: MouseEvent) {
+       ref="el"
+-      role="button"
+-      :aria-owns="results?.length ? 'localsearch-list' : undefined"
+-      aria-expanded="true"
+-      aria-haspopup="listbox"
+-      aria-labelledby="localsearch-label"
++      role="dialog"
++      aria-modal="true"
++      :aria-label="buttonText"
+       class="VPLocalSearchBox"
+     >
+-      <div class="backdrop" @click="$emit('close')" />
++      <div class="backdrop" @click="dismissSearch" />
+@@ -443,4 +451,5 @@ function onMouseMove(e: MouseEvent) {
+               class="back-button"
++              type="button"
+               :title="translate('modal.backButtonTitle')"
+-              @click="$emit('close')"
++              @click="dismissSearch"
+             >
+@@ -453,5 +462,7 @@ function onMouseMove(e: MouseEvent) {
+             :aria-activedescendant="selectedIndex > -1 ? ('localsearch-item-' + selectedIndex) : undefined"
+-            aria-autocomplete="both"
++            role="combobox"
++            :aria-expanded="!!results?.length"
++            aria-autocomplete="list"
+             :aria-controls="results?.length ? 'localsearch-list' : undefined"
+-            aria-labelledby="localsearch-label"
++            :aria-label="buttonText"
+             autocapitalize="off"
+@@ -465,3 +476,3 @@ function onMouseMove(e: MouseEvent) {
+             spellcheck="false"
+-            type="search"
++            type="text"
+           />
+@@ -497,3 +508,3 @@ function onMouseMove(e: MouseEvent) {
+           :role="results?.length ? 'listbox' : undefined"
+-          :aria-labelledby="results?.length ? 'localsearch-label' : undefined"
++          :aria-label="results?.length ? buttonText : undefined"
+           class="results"
+@@ -504,7 +515,9 @@ function onMouseMove(e: MouseEvent) {
+             :key="p.id"
+-            :id="'localsearch-item-' + index"
+-            :aria-selected="selectedIndex === index ? 'true' : 'false'"
+-            role="option"
++            role="presentation"
+           >
+             <a
++              :id="'localsearch-item-' + index"
++              :aria-selected="selectedIndex === index ? 'true' : 'false'"
++              role="option"
++              tabindex="-1"
+               :href="p.id"
+@@ -557,6 +570,6 @@ function onMouseMove(e: MouseEvent) {
+           <span>
+-            <kbd :aria-label="translate('modal.footer.navigateUpKeyAriaLabel')">
++            <kbd role="img" :aria-label="translate('modal.footer.navigateUpKeyAriaLabel')">
+               <span class="vpi-arrow-up navigate-icon" />
+             </kbd>
+-            <kbd :aria-label="translate('modal.footer.navigateDownKeyAriaLabel')">
++            <kbd role="img" :aria-label="translate('modal.footer.navigateDownKeyAriaLabel')">
+               <span class="vpi-arrow-down navigate-icon" />
+@@ -566,3 +579,3 @@ function onMouseMove(e: MouseEvent) {
+           <span>
+-            <kbd :aria-label="translate('modal.footer.selectKeyAriaLabel')">
++            <kbd role="img" :aria-label="translate('modal.footer.selectKeyAriaLabel')">
+               <span class="vpi-corner-down-left navigate-icon" />
+@@ -572,3 +585,3 @@ function onMouseMove(e: MouseEvent) {
+           <span>
+-            <kbd :aria-label="translate('modal.footer.closeKeyAriaLabel')">esc</kbd>
++            <kbd role="img" :aria-label="translate('modal.footer.closeKeyAriaLabel')">esc</kbd>
+             {{ translate('modal.footer.closeText') }}
+diff --git a/dist/client/theme-default/components/VPSidebarItem.vue b/dist/client/theme-default/components/VPSidebarItem.vue
+index 022584e31d6e67a7f29e4ac4f9ccd52e1647cce7..b5b1478c82118761094f77d51e3b7bd5db0476e2 100644
+--- a/dist/client/theme-default/components/VPSidebarItem.vue
++++ b/dist/client/theme-default/components/VPSidebarItem.vue
+@@ -45,4 +45,5 @@ const classes = computed(() => [
+ function onItemInteraction(e: MouseEvent | Event) {
+-  if ('key' in e && e.key !== 'Enter') {
+-    return
++  if ('key' in e) {
++    if (props.item.link || (e.key !== 'Enter' && e.key !== ' ')) return
++    e.preventDefault()
+   }
+@@ -62,2 +63,3 @@ function onCaretClick() {
+       :role="itemRole"
++      :aria-expanded="!item.link && collapsible ? !collapsed : undefined"
+       v-on="
+@@ -67,3 +69,3 @@ function onCaretClick() {
+       "
+-      :tabindex="item.items && 0"
++      :tabindex="!item.link && collapsible ? 0 : undefined"
+     >
+@@ -86,7 +88,9 @@ function onCaretClick() {
+         class="caret"
+-        role="button"
+-        aria-label="toggle section"
++        :role="item.link ? 'button' : undefined"
++        :aria-hidden="!item.link || undefined"
++        :aria-expanded="item.link ? !collapsed : undefined"
++        :aria-label="item.link ? item.text : undefined"
+         @click="onCaretClick"
+         @keydown.enter="onCaretClick"
+-        tabindex="0"
++        :tabindex="item.link ? 0 : undefined"
+       >

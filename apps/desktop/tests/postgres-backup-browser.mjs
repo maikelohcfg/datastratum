@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 
 // Native integration exercises the binaries. This fixture controls delayed and
 // interrupted IPC replies and checks how the WebView binds them to its decisions.
-function backupBridge() {
+export function backupBridge() {
   window.isTauri = true;
   const source = {profileId:"development",name:"Development",revision:2,host:"db.invalid",port:5432,database:"orders_dev",role:"ds_backup",version:"16.16"};
   const target = {...source,profileId:"recovery",name:"Recovery",database:"orders_recovery",role:"ds_restore",revision:1};

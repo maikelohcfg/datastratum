@@ -241,7 +241,8 @@ export default function DuckdbWorkbench({ receipt, confirmed, retired, accept, r
     return false;
   });
   const localNav = useLocalNavigation(!shared, side, setSide, { label: title, newSql: canOpen ? newQuery : undefined, palette: () => setPalette(true), unavailable: "Open a read-only DuckDB database or Parquet source to use SQL." });
-  return <div ref={localNav.root} className="workbench sqlite-shell duck-shell" data-side={side} data-shared-explorer={!!shared}>
+  return <div ref={localNav.root} className="workbench sqlite-shell duck-shell"
+    data-guide={panel === "diagram" ? "diagram" : activeData ? "duckTable" : queries.docs.some(d => d.initial.editorId === panel) ? "duckSql" : database ? "duckdb" : "parquet"} data-side={side} data-shared-explorer={!!shared}>
     {localNav.rail}
     <header className="top-bar"><strong className="wordmark">DataStratum</strong><span className="divider"/>
       <span className="workspace-name"><Icon name="workspace"/>Local workspace</span><div className="header-actions">

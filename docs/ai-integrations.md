@@ -37,6 +37,11 @@ Select **Manage → Choose database access**. Pair the assistant once for this s
 
 Use **One database** to share a single database or restrict schema access to individual objects. For SQLite, open the file in DataStratum first and select its `main` database.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/assistant-access-dark.png">
+  <img src="images/assistant-access-light.png" width="1280" alt="The access form for one MariaDB database showing the connection, database and access presets.">
+</picture>
+
 Use **Multiple databases** for a server. Choose how the set should behave when the server changes.
 
 | Choice | Databases shared now | Databases added later |

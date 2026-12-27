@@ -171,7 +171,7 @@ export default function AnalyticsWorkbench({workspaceId,documentOpen,reopen,open
     job?.state==="cancelled"?"Operation cancelled.":job?.state==="failed"?"The operation failed.":null);
   const localNav = useLocalNavigation(!shared, side, setSide, { unavailable: "Configure the join in this workspace or open a separate SQL connection." });
   return <>{!documentOpen && !shared && <div className="window-workspace-empty"><h2>Local analytics</h2><button className="text-action" onClick={reopen}>Open local analytics</button></div>}
-    <div ref={localNav.root} className="workbench analytics-shell" hidden={!documentOpen} data-shared-explorer={!!shared && !side} style={{"--side-width":side?"214px":"0px"} as CSSProperties}>
+    <div ref={localNav.root} className="workbench analytics-shell" data-guide="analytics" hidden={!documentOpen} data-shared-explorer={!!shared && !side} style={{"--side-width":side?"214px":"0px"} as CSSProperties}>
     {localNav.rail}
     <header className="top-bar"><strong className="wordmark">DataStratum</strong><span className="divider"/>
       <span className="workspace-name"><Icon name="workspace"/> Local workspace</span><div className="header-actions">

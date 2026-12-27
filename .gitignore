@@ -35,3 +35,7 @@ venv/
 /*.exe
 /*.msi
 /*.AppImage
+
+# Generated VitePress input and build cache
+/site/generated/
+/site/.vitepress/cache/

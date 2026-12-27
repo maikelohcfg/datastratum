@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 
 // IPC fixtures exercise the compiled workbench. The PostgreSQL and installed desktop
 // acceptance suites verify the actual statistics permissions and native observation.
-function bridge() {
+export function bridge() {
   window.isTauri = true;
   const target = {connectionId:"pg-A",connectionRevision:3,sessionId:"session-A",connectionName:"Staging database",
     database:"dispatch_db",schema:"dispatch",engine:"PostgreSQL",environment:"Staging",transaction:"Idle",host:"localhost",port:5432};

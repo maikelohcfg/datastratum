@@ -2,6 +2,8 @@
 
 DataStratum is a desktop app for working with databases: browse tables, run queries, edit rows and move data between engines. It runs on your own computer and connects directly to the databases you choose. Inserts, deletes, imports, migrations and transfers are shown for review before anything is written.
 
+[User guide](https://maikelohcfg.github.io/datastratum/) · [Choose an engine](docs/guide/README.md) · [Troubleshooting](docs/guide/troubleshooting.md)
+
 > **Technical preview · 0.1.1**
 > [Download the preview](https://github.com/maikelohcfg/datastratum/releases/tag/v0.1.1) or [try the sample shop](#five-minute-start). Use sample or disposable data. Interfaces, workspace files and stored settings can still change. Read the [known limitations](#known-limitations) before connecting. GitHub downloads have no publisher signature.
 

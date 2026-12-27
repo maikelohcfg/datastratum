@@ -5,7 +5,7 @@ import {installSqlFixture} from "../scripts/sql-workspace-browser.mjs";
 import {mcpEventFixture} from "./mcp-event-fixture.mjs";
 import {multiHost} from "./multi-connection-browser.mjs";
 
-function extensionsBridge(definition){
+export function extensionsBridge(definition){
   const base=window.__TAURI_INTERNALS__.invoke;
   window.__TAURI_INTERNALS__.metadata={currentWindow:{label:"main"},currentWebview:{label:"main"}};
   const info={id:"org.example.markdown",name:"Markdown table",version:"1.0",extension:"md",publisher:"Example Community",protocol:1,fingerprint:"a".repeat(64),signer:null};

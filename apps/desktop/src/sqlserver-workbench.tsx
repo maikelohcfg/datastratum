@@ -185,7 +185,8 @@ export default function SqlServerWorkbench({saved,editorRisk}: {saved?: {workspa
         <button className="sql-close-tab" aria-label="Close data movement" onClick={movement.close}><Icon name="close"/></button></div>}
     </>;
   const explorerObjects=new Map(docs.flatMap(doc=>doc.kind==="data" ? [["tds-tab-"+doc.id,sqlServerObject(doc.opened.table.connectionId,doc.opened.identity.database,doc.opened.table)] as const] : []));
-  return <WorkspaceKey.Provider value={workspace}><div ref={localNav.root} className={`workbench tds-shell${saved ? " tds-saved" : ""}`} data-side={!saved && side} style={{"--side-width":side?"238px":"0px"} as CSSProperties}>
+  return <WorkspaceKey.Provider value={workspace}><div ref={localNav.root} data-guide={movement.active ? "transfer" : selected?.kind === "diagram" ? "diagram" : selected?.kind === "query" ? "tsql" : selected?.kind === "data" ? "tdsTable" : "sqlserver"}
+    className={`workbench tds-shell${saved ? " tds-saved" : ""}`} data-side={!saved && side} style={{"--side-width":side?"238px":"0px"} as CSSProperties}>
     {localNav.rail}
     <header className="top-bar"><strong className="wordmark">DataStratum</strong><span className="divider"/><span className="workspace-name">{saved ? catalogText(saved.target.connectionName).text : "SQL Server"}</span>
       <div className="header-actions"><CommandButton shortcut={keys.palette} expanded={palette} open={() => setPalette(true)}/>

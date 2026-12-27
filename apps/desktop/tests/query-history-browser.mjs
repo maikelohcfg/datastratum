@@ -27,7 +27,7 @@ const detail = page => page.getByRole("region", { name: "Statement details" });
 const sql = page => detail(page).getByLabel("Saved SQL template", { exact: true });
 const dialog = page => page.getByRole("dialog");
 
-function fixture({ source, second, initiallyEnabled }) {
+export function fixture({ source, second, initiallyEnabled }) {
   const base = window.__TAURI_INTERNALS__.invoke.bind(window.__TAURI_INTERNALS__);
   let policy = { enabled: initiallyEnabled, retentionDays: 7 };
   const time = Date.now();

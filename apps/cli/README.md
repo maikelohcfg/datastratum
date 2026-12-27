@@ -1,8 +1,24 @@
-# Running a saved PostgreSQL query
+# DataStratum command line
+
+Use the bundled `datastratum` command to run a saved query, compare snapshots or inspect a job without opening the desktop app. To follow along with a graphical view, see the [desktop guide](../../docs/guide/README.md).
+
+## Find the command-line tool
+
+After [installing DataStratum](../../docs/guide/install.md), open a terminal and run `datastratum --help`. You should see a list of commands, including `query`, `job`, `sqlserver` and `documents`. This step needs no database connection.
+
+- **macOS** — Run `/Applications/DataStratum.app/Contents/MacOS/datastratum --help` if you installed the app in Applications.
+- **Linux** — The system package installs `/usr/bin/datastratum`.
+- **Windows** — In PowerShell, open the installation folder and run `.\datastratum.exe --help`. For a [Microsoft Store installation](#using-the-microsoft-store-package), first look up the package path below.
+
+Substitute that executable path for `datastratum` in the examples. Use `datastratum --version` to check your build and `datastratum query --help` to see the options for a specific command. For an offline first task, [inspect the example job](#run-a-workspace-job-once).
+
+## Running a saved PostgreSQL query
 
 Use `datastratum query --file queries/report.sql` to run one trusted UTF-8 query against an explicitly configured PostgreSQL 16 connection. The CLI uses the same statement planner, TLS connector and typed value decoder as the desktop. It runs independently of the desktop and keeps the activity journal in the private state directory.
 
 Configure `PGHOST`, `PGDATABASE` and `PGUSER` in the invoking environment. Optional settings include `PGPORT` (default 5432), `PGHOSTADDR`, `PGPASSWORD` and `PGSSLROOTCERT`. TLS verifies the server certificate and hostname. Provide any required credential through the invoking process’s environment. A stable `--connection-id UUID` associates successive runs with the same local activity identity. Each run opens its own session.
+
+For a first run, save `SELECT 42 AS answer` in a new file named `queries/report.sql`. Run this from the directory containing `queries`. Expect one row and a column named `answer`.
 
 ```sh
 datastratum query --file queries/report.sql --limit 25
@@ -40,15 +56,29 @@ CSV preserves exact database text by default. Use `--spreadsheet-safe` when the 
 
 ## Run a workspace job once
 
-Inspect the checked-in [example workspace](../../examples/workspaces/ecommerce-jobs/datastratum.yaml) and its exact definition. The explicit `--reference` maps that reference to the PostgreSQL environment of this invocation. The selected database role needs read access to the objects included by pg_dump. Install matching pg_dump and pg_restore, or set `DATASTRATUM_POSTGRES_BIN` to their absolute directory.
+From the root of the [source tree](../../README.md), inspect the checked-in [example workspace](../../examples/workspaces/ecommerce-jobs/datastratum.yaml). Inspection reads the local definition without starting a backup or enabling a schedule.
 
 ```sh
-datastratum job inspect --workspace ./example --job daily-development-backup
-datastratum job run --workspace ./example --job daily-development-backup \
-  --trust <reviewed-fingerprint> --reference ecommerce-development --output-dir ./backups
+datastratum job inspect --workspace ./examples/workspaces/ecommerce-jobs --job daily-development-backup
 ```
 
-Use the fingerprint printed by inspect and an existing output directory outside the workspace. Each run creates a new private subdirectory for its snapshot, custom archive and outcome receipt. The verification step checks the archive digest and reads its table of contents with pg_restore. The CLI process runs once. Desktop schedule activation is a separate local decision.
+Check that the JSON names the `Ecommerce` workspace and the `ecommerce-development` connection reference. Read the definition before using its fingerprint. The same job in [Jobs and schedules](../../docs/guide/workspaces.md#run-and-inspect-a-workspace-schedule) shows the three steps in order.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../../docs/images/jobs-dark.png">
+  <img src="../../docs/images/jobs-light.png" width="1280" alt="Daily development backup in the desktop app with schema capture, database backup and archive verification steps.">
+</picture>
+
+To run it once, configure the PostgreSQL environment above. The explicit `--reference` maps the job's reference to this invocation's database. Confirm the database and use a role with read access to the objects included by pg_dump. Install matching pg_dump and pg_restore, or set `DATASTRATUM_POSTGRES_BIN` to their absolute directory.
+
+Choose an existing output directory outside the shared workspace. Replace the quoted placeholder with the fingerprint you reviewed. If the files change, inspect them again.
+
+```sh
+datastratum job run --workspace ./examples/workspaces/ecommerce-jobs --job daily-development-backup \
+  --trust "REVIEWED_FINGERPRINT" --reference ecommerce-development --output-dir ./backups
+```
+
+Each run creates a new private subdirectory for its snapshot, custom archive and outcome receipt. The verification step checks the archive digest and reads its table of contents with pg_restore. The CLI process runs once. Desktop schedule activation is a separate local decision.
 
 ## Connect to SQL Server
 

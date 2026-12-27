@@ -17,6 +17,11 @@ If the app loses its connection to the desktop host during a grid or validator w
 
 If the host recorded **Outcome unknown**, use the verification action in the receipt. You can close it and return from the affected collection or key browser in the same workspace. Redis and Valkey may need a new session for that same source. Closing the connection or quitting can remove the recovery controls. Unresolved changes stay in memory for the active workbench.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/recovery-dark.png">
+  <img src="../images/recovery-light.png" width="1280" alt="A simulated Redis write with an unknown outcome and the Verify current state action.">
+</picture>
+
 ## Browse a MongoDB collection
 
 Choose a collection on Home or in **Explorer**. Its first page opens immediately. To find a collection in a long list, search the loaded names. Press **Enter** on a single match. If there are more collections, load the next batch before ruling out a name. Views and time series collections are excluded because their `_id` values may repeat, which can cause paging to skip documents.
@@ -47,6 +52,11 @@ Choose **Filter…** and pick a field from the page or type a literal top-level 
 
 Choose **Extended JSON** for an exact value such as `{"$numberLong":"1"}`, a binary subtype or a quoted string with escaped line endings. Switching back to **Simple** is available when the value can be represented there without losing information. For an exact `bson:` identity from a row, use **Extended JSON** in **Find _id…**.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/mongodb-filter-dark.png">
+  <img src="../images/mongodb-filter-light.png" width="1280" alt="MongoDB filter using the top-level status field and the text paid.">
+</picture>
+
 ### Move through large collections
 
 **First**, **Previous**, **Next** and **Last** use the sort field and `_id` to move between pages. The default order is `_id`. **Last** works without a count. To jump to a known record, **Go to _id** accepts a 24-character hexadecimal ObjectId, an integer, text or Extended JSON such as `{"$oid":"000000000000000000000001"}`.
@@ -70,6 +80,11 @@ After five seconds a slow read offers **Keep waiting** and **Cancel**. Cancel re
 3. Choose **Review changes…** or press **⌘+Enter** on macOS or **Ctrl+Enter** on Windows and Linux. Check the target, document ID, types and each old and new value. A review can contain up to 24 changes in one document.
 4. Choose **Apply change** once, then **Close and refresh**.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/mongodb-edit-dark.png">
+  <img src="../images/mongodb-edit-light.png" width="1280" alt="Edit document form with the order status changed to packed and the immutable ID displayed.">
+</picture>
+
 The form includes eligible scalar fields from the grid and a page of up to 100 top-level fields from this document. When you see **Find on field page**, press **Enter** in the search box or choose that button to check a field’s native type and editability. To review later, use **Stage changes**, then **Save Document** followed by the document number.
 
 For a single cell, double-click it or press **F2**. Use **⌘+Enter** or **Ctrl+Enter** to review directly, or **Stage** to keep a local draft. In a string cell, Shift+Enter adds a line break. Strings containing a carriage return or NUL open as quoted JSON to preserve those characters.
@@ -78,9 +93,23 @@ Dates accept a UTC date such as `2026-10-31` (midnight UTC), an ISO timestamp su
 
 Before applying a change, check the exact field names. The review escapes ambiguous spaces, so `cost` and `"cost\u0020"` refer to different fields. A typed Double such as `1e2` appears as `100.0` for review. If a number would lose significant digits, use an appropriate exact BSON type instead.
 
+### Insert or delete a document
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/mongodb-insert-dark.png">
+  <img src="../images/mongodb-insert-light.png" width="1280" alt="Insert document form with a large integer stored as Int64 and a string status.">
+</picture>
+
 For a new document use **Insert document…**. Give each field a unique name and choose its BSON type. Leaving out `_id` generates an ObjectId. If every field is blank the document contains only that ID. To remove documents, check the rows, choose **Delete selected** and verify the identities before confirming deletion.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/mongodb-delete-dark.png">
+  <img src="../images/mongodb-delete-light.png" width="1280" alt="Review document deletion with the selected MongoDB document ID and database visible.">
+</picture>
+
 If the document grid reports **Outcome unknown**, choose **Verify current documents** before considering any more changes. If you closed the receipt first, choose **View uncertain document write** to return to it. Verification reads what is present now. The original outcome can remain unknown even if a document matches your proposal. Refreshing may ask you to clear drafts on this page. This only discards the local edits.
+
+### Edit an exact Int64 value
 
 For a guarded edit to an Int64 field, use the document inspector.
 
@@ -91,6 +120,11 @@ For a guarded edit to an Int64 field, use the document inspector.
 
 ## Run a MongoDB aggregation
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/mongodb-aggregation-dark.png">
+  <img src="../images/mongodb-aggregation-light.png" width="1280" alt="Aggregation builder with a grouping stage and the generated pipeline.">
+</picture>
+
 1. Open a collection and choose **Aggregation…**. The initial pipeline counts all matching documents in one group. Choose **Edit group** to group by a literal top-level field, such as `tag`. Dots and a leading dollar sign are treated as part of the name.
 2. To narrow the input, choose **Add match** and supply a field and one typed value. For example, `{"$numberLong":"7"}` matches BSON Int64 7. Use **Edit sort** for count order and **Edit limit** for the maximum number of output groups, from 1 to 100. The pipeline uses simple collation and orders equal counts by ascending group key.
 3. Review **Generated pipeline** and choose **Run pipeline**. Select a result to see its full canonical Extended JSON. Counts retain all Int64 digits. A size or representation boundary stops the read and keeps the complete groups already returned.
@@ -99,6 +133,11 @@ For a guarded edit to an Int64 field, use the document inspector.
 ## Browse Redis and Valkey keys
 
 Choose **Browse keys** on Home or in Explorer to start one scan. If you opened an idle browser, choose **Start scan**. **Scan next** requests one more server batch. A batch can be empty and still have a continuation. A key can appear again in a later batch. **Restart scan** begins a new iteration. At a size limit the browser keeps the complete keys it has read while the session is usable. When the account lacks permission for `INFO server`, a sufficiently large unread reply can end the session. A lost session clears its batch and selections. Choose **Open new session**, then **Start scan** to continue on a fresh connection.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/redis-browse-dark.png">
+  <img src="../images/redis-browse-light.png" width="1280" alt="Redis names grouped by prefix with the selected pickup key, native type, time to live and value.">
+</picture>
 
 Select a key to inspect its exact bytes. **Native type** and **Time to live** show separate server observations. A positive or zero `PTTL` is the remaining time in milliseconds at the time of the read. `-1` means persistent and `-2` means absent. **Inspect again** reads the selected key again. A string preview retains up to 4 KiB. Hex and Base64 preserve every displayed byte, including NUL and invalid UTF-8. The UTF-8 view becomes available when the retained bytes decode strictly.
 
@@ -111,6 +150,11 @@ In **Find exact…** and **Filter…**, press **Enter** to search. Use **Shift+E
 **Sort this batch** and **Group prefixes** rearrange the names you already have. Grouping uses repeated, colon-delimited prefixes near the beginning of a key. Checked groups stay open. Selecting all while grouped includes only expanded keys. **Wrap names** shows long names across multiple lines. Open a key to see its full escaped name and bytes. Use **Previous key** or **Next key** to inspect another visible key in the current batch. Drag the divider to adjust the list width, or choose **Back to keys** to close the inspector.
 
 Choose **Add string key…** to enter a name and value. **⌘+Enter** or **Ctrl+Enter** opens the review. Check both byte strings, including any empty value, before applying. To remove one key, open it and choose **Delete key…**. To remove several, check up to 24 keys and choose **Delete selected**. Check the database and full key names before confirming. Use **Browse fields** on a hash to open **Hash fields**. There you can search and sort field names, insert a field and review edits or deletions.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/redis-add-dark.png">
+  <img src="../images/redis-add-light.png" width="1280" alt="Add string key form with the name shop:shipping:zone and proposed value West.">
+</picture>
 
 If a grid change returns **Outcome unknown**, use **Verify current state** to read the current data. A second verification attempt after an error is another read. To return to a closed, unverified receipt, choose **View uncertain key write** or **View uncertain field write** in the same workspace. Check the observation before deciding whether to make any further change.
 
@@ -146,6 +190,11 @@ The workbench requests `SCAN`, `TYPE`, `PTTL` and `GETRANGE` under the connected
 Native ACLs govern every command. The guarded edit uses `WATCH`, `TYPE`, `GETRANGE`, `MULTI`, `SET … XX KEEPTTL` and `EXEC`. Conflict cleanup may use `UNWATCH` or `DISCARD`. A fresh observation groups `TYPE` and bounded `GETRANGE` in a read-only transaction so an empty string can be distinguished from an absent key. The same socket then checks `PTTL`. An ACL denial for the expiry leaves the observed bytes available.
 
 ## Browse Redis or Valkey hash fields
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/hash-dark.png">
+  <img src="../images/hash-light.png" width="1280" alt="The Hash fields tab with the field names for one selected Valkey key.">
+</picture>
 
 1. Use **Edit** on a hash row or inspect the hash and choose **Browse fields**. The new **Hash fields** tab requests one batch of field names. You can return to Keys and inspect another key while the tab retains its original hash. **Source** shows the exact binary key, database, connection revision, account and session.
 2. Use **Scan next** to continue, including after an empty batch with a continuation. **Restart scan** begins again at cursor zero. Results follow server order, and an iteration can return a field more than once. A scan retains up to 256 names, 128 KiB of name bytes, and 4 KiB per name.

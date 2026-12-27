@@ -3,7 +3,7 @@ import { closeReviewHost } from "../scripts/table-data-browser.mjs";
 
 // Native integration covers parsing and PostgreSQL. This bridge drives delivery races
 // at the real Explorer, Table Data, and Import rows entry points.
-function installBridge() {
+export function installBridge() {
   window.isTauri = true;
   const state = (window.importFixture = {
     calls: [],

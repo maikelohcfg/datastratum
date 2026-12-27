@@ -222,7 +222,8 @@ export function SqliteWorkbench({ receipt, retired, confirmed, profiles, accept,
     } catch { action.fail("The reviewed SQLite object could not be located in its original database."); }
   }
   const localNav = useLocalNavigation(!shared, side, setSide, { label: receipt.name, newSql: canOpen ? newQuery : undefined, palette: () => setPalette(true), unavailable: "Open a SQLite file to start a SQL editor." });
-  return <div ref={localNav.root} className="workbench sqlite-shell" data-side={side} data-shared-explorer={!!shared}>
+  return <div ref={localNav.root} className="workbench sqlite-shell"
+    data-guide={panel === "diagram" ? "diagram" : currentQuery ? "sqliteSql" : currentData ? "sqliteTable" : "sqlite"} data-side={side} data-shared-explorer={!!shared}>
     {localNav.rail}
     <header className="top-bar"><strong className="wordmark">DataStratum</strong><span className="divider"/>
       <span className="workspace-name"><Icon name="workspace"/>Local workspace</span><div className="header-actions">

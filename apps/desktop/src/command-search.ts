@@ -37,7 +37,7 @@ const vocabulary = new Map<string, string>([
   ["import", "load append csv json file"],
   ["ai integrations", "assistant mcp clients pairing grants access revoke"],
   ["export formatters", "extensions plugins formatter packages"],
-  ["workbench guide", "tools help tasks"],
+  ["workbench guide", "help documentation manual F1 tools tasks"],
   ["new table", "create table designer"],
   ["administration", "postgres sessions locks roles"],
   ["results", "show hide output messages"],

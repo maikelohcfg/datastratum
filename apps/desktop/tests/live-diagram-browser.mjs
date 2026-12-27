@@ -210,7 +210,7 @@ const contrast = control => control.evaluate(element => {
   return (Math.max(foreground,background) + 0.05) / (Math.min(foreground,background) + 0.05);
 });
 
-async function open(page, origin, engine) {
+export async function open(page, origin, engine) {
   const schema = { postgres:"public", mysql:"datastratum_fixture", mariadb:"datastratum_fixture",
     sqlite:"main", duckdb:"main", parquet:"", sqlserver:"dbo", mongodb:"", redis:"", valkey:"" }[engine];
   let sessionId;

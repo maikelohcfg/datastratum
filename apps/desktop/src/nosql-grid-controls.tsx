@@ -1,3 +1,4 @@
+import type { GuideTopic } from "./context-help";
 import { useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { useWindowWork } from "./window-work";
@@ -124,8 +125,8 @@ export function confirmWrite(apply: () => unknown) {
   };
 }
 
-export function GridDialog({ title, target, busy, close, children, footer }: {
-  title: string; target?: string; busy?: boolean; close: () => void; children: ReactNode; footer: ReactNode;
+export function GridDialog({ title, guide, target, busy, close, children, footer }: {
+  title: string; guide?: GuideTopic; target?: string; busy?: boolean; close: () => void; children: ReactNode; footer: ReactNode;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   useLayoutEffect(() => {
@@ -133,7 +134,7 @@ export function GridDialog({ title, target, busy, close, children, footer }: {
     sheet.showModal();
     return () => { sheet.close(); if (previous instanceof HTMLElement && previous.isConnected) previous.focus(); };
   }, []);
-  return <dialog className="nosql-grid-dialog" ref={dialog} aria-label={title} onCancel={event => { event.preventDefault(); if (!busy) close(); }}>
+  return <dialog data-guide={guide} className="nosql-grid-dialog" ref={dialog} aria-label={title} onCancel={event => { event.preventDefault(); if (!busy) close(); }}>
     <header><h2>{title}</h2>{target && <p>{target}</p>}</header>
     <div className="nosql-grid-dialog-body">{children}</div>
     <footer>{footer}</footer>

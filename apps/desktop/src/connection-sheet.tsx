@@ -1,3 +1,4 @@
+import { HelpButton } from "./context-help";
 import {hostIdentity} from "./profile-host";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ProfileCaIdentity, ProfileCheck, ProfileDraft, ProfileEngine, ProfileFields, WorkbenchContext } from "../../../packages/contracts/src/index";
@@ -144,12 +145,12 @@ export function ConnectionSheet({ profileId, startEngine, startSqlite = false, s
   const mysql = engine === "mysql" || engine === "mariadb";
   const direct = !!engine && engine !== "postgresql";
   return <dialog className={`profile-sheet${sqlite || duckdb ? " sqlite-sheet" : ""}${choosing ? " engine-chooser" : direct ? " direct-profile" : ""}${mysql ? " mysql-profile" : engine === "redis" || engine === "valkey" ? " key-profile" : ""}`}
-    ref={dialog} aria-labelledby="sheet-title"
+    ref={dialog} aria-labelledby="sheet-title" data-guide={sqlite ? "sqlite" : duckdb ? duckdb === "parquet" ? "parquet" : "duckdb" : engine ?? "connections"}
     onCancel={event => { event.preventDefault(); document.getElementById("close-profile")?.click(); }}>
     {choosing ? <>
       <header className="sheet-head"><div className="title-icon"><Icon name="plug" /></div>
         <div><h1 id="sheet-title">New connection</h1><p>Choose the software your server uses or open a file.</p></div>
-        <button id="close-profile" className="icon-button" aria-label="Close engine selection" onClick={close}><Icon name="close" /></button></header>
+        <HelpButton/><button id="close-profile" className="icon-button" aria-label="Close engine selection" onClick={close}><Icon name="close" /></button></header>
       <div className="engine-list" aria-label="Database engines">
         <h2>Connect to a server</h2>
         {engines.map(({ engine, id, icon, description }) => <DescribedChoice key={engine} id={id} className="engine-card"
@@ -533,6 +534,7 @@ function SheetContents({ initial, context, close, reload, accept, disconnect, se
     <header className="sheet-head"><div className="title-icon"><Icon name={keyProfile ? "stack" : mongo ? "collection" : "database"} /></div>
       <div><div className="eyebrow">{engineLabels[profileEngine(fields)]}</div><h1 id="sheet-title">{draft.profileId ? "Edit connection" : "New connection"}</h1></div>
       {!draft.profileId && <button className="text-button change-engine" disabled={locked} onClick={() => leave("engine")}>Change engine</button>}
+      <HelpButton/>
       <button className="icon-button" id="close-profile" aria-label="Close connection setup" disabled={!!busy} onClick={() => leave("close")}><Icon name="close" /></button></header>
     <div className="profile-tabs" role="tablist" aria-label="Profile settings" onKeyDown={navigateTabs}>
       {(["profile", "trust"] as const).map(key => <button key={key} id={`tab-${key}`} role="tab" aria-selected={tab === key}
@@ -544,7 +546,7 @@ function SheetContents({ initial, context, close, reload, accept, disconnect, se
         <ProfilePanel {...shared} vaultAvailable={draft.vaultAvailable} attached={attached} previousCredential={previousCredential} credentialPending={matchesDraft && draft.credentialPending}
           sessionOverride={sessionOverride} unconfirmed={unconfirmed} storageOpen={storageOpen}
           toggleStorage={() => setStorageOpen(open => !open)} credential={() => credential()} transport={tab === "profile" ? transport : null} /></section>
-      <section id="panel-trust" role="tabpanel" aria-labelledby="tab-trust" hidden={tab !== "trust"}>
+      <section data-guide="security" id="panel-trust" role="tabpanel" aria-labelledby="tab-trust" hidden={tab !== "trust"}>
         {tab === "trust" && transport}
         {direct ? <><DirectTransportPanel fields={fields} locked={locked} pick={selectCa} reset={() => change(withCa(fields, null))} />
           <SshRoutePanel {...shared} pinned={pinned} check={observation} expected={expected} setExpected={setExpected} pin={pin} /></>
@@ -554,7 +556,7 @@ function SheetContents({ initial, context, close, reload, accept, disconnect, se
     {unconfirmed && <div className="profile-feedback" data-tone="warn" role="status"><Icon name="warning" /><div>
       <strong>Credential outcome unconfirmed</strong><p>Check the original native item to confirm the outcome before another credential update.</p></div>
       <button className="text-button" disabled={locked} onClick={() => credential(true)}>Check status</button></div>}
-    {(feedback || !unconfirmed && (differentActive || noVault)) && <div className="profile-feedback" data-tone={feedback?.tone ?? "warn"} role="status">
+    {(feedback || !unconfirmed && (differentActive || noVault)) && <div className="profile-feedback" data-guide={feedback?.tone === "error" ? "connectionError" : undefined} data-tone={feedback?.tone ?? "warn"} role="status">
       <Icon name={feedback?.tone === "pass" ? "check" : feedback?.tone === "info" ? "info" : "warning"} /><div>
         <strong id="feedback-title">{feedback?.title ?? (noVault ? "System keychain unavailable" : "Another session is active")}</strong>
         <p id="profile-note-message">{feedback?.message ?? (noVault ? "Choose session-only storage in native entry or restore access to the system keychain."

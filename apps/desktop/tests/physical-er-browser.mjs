@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 
 // Simulate saved IPC responses and delayed or misdirected replies. Native fixture tests check the projection itself.
-function bridge() {
+export function bridge() {
   window.isTauri = true;
   const state = window.erFixture = { delay: "", wrong: false, calls: [] };
   const tableNames = ["orders", "Customer Accounts", "notes", "other", ...Array.from({length:7}, (_,i) => "line_" + i)];

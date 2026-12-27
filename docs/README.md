@@ -1,8 +1,10 @@
 # Documentation
 
-DataStratum 0.1.0 is a technical preview. These pages describe the code in this repository. Nothing here claims more than the [verification records](verification/README.md) show.
+DataStratum 0.1.x is a technical preview. These pages describe the code in this repository. Nothing here claims more than the [verification records](verification/README.md) show.
 
 ## Use DataStratum
+
+[Search the illustrated user guide](https://maikelohcfg.github.io/datastratum/) or [read it here](guide/README.md). To update the site, see [Maintaining the guide](maintaining-the-guide.md).
 
 | Page | Read it to |
 | --- | --- |

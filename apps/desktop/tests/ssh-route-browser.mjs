@@ -19,6 +19,7 @@ export function sshRouteHost() {
   const pins = new Map();
   const initial = engine => {
     const base = { name: "", environment: "development", host: "", database: "", username: "", storage: "native", ssh: null };
+    if (engine === "postgresql") return { ...base, port: 5432 };
     if (engine === "mysql" || engine === "mariadb") return { ...base, port: 3306, mysql: { engine, ca: null } };
     if (engine === "redis" || engine === "valkey") return { ...base, port: 6379, database: "0", key: { engine, ca: null } };
     return { ...base, port: 27017, mongo: { authDatabase: null, ca: null } };

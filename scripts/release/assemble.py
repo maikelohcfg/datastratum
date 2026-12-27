@@ -164,6 +164,10 @@ def notes(release, version, commit, repository, run_url, attested, signing):
     lines = []
     stage = "technical preview for evaluation. It is not a stable release" if info["prerelease"] else "release"
     lines += [f"DataStratum {version} is a {stage}.", ""]
+    lines += [
+        "[Illustrated user guide](https://maikelohcfg.github.io/datastratum/) · "
+        f"[Guide for this build](https://github.com/{repository}/tree/{commit}/docs/guide)", "",
+    ]
     lines += [f"Built from `{commit}` by [this workflow run]({run_url}).", ""]
     lines += ["| Platform | Signing | Opening it the first time |", "| --- | --- | --- |"]
     for platform, label in LABELS.items():

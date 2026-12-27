@@ -90,7 +90,7 @@ export default function AiProviderSettingsDialog({ close }: { close: () => void 
   const moves = !!current && !!form && (current.kind !== form.kind || current.endpoint !== form.endpoint.trim()) &&
     (current.key === "stored" || current.key === "session");
 
-  return <dialog ref={dialog} className="aip-dialog" aria-labelledby={id + "-title"} onCancel={e => { e.preventDefault(); if (!busy) close(); }}>
+  return <dialog ref={dialog} data-guide="assistant" className="aip-dialog" aria-labelledby={id + "-title"} onCancel={e => { e.preventDefault(); if (!busy) close(); }}>
     <header className="aip-head"><div><span className="ai-crumb">Assistant</span>
       <h2 id={id + "-title"} ref={heading} tabIndex={-1}>AI providers</h2></div>
       <button disabled={!!busy} onClick={close}>Close</button></header>

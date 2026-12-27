@@ -203,7 +203,8 @@ export default function MongoWorkbench({ recovery, target, checkCurrent, session
     else close();
   }
   const localNav = useLocalNavigation(!shared, side, setSide, { palette: () => setPalette(true), unavailable: "MongoDB uses collections and aggregation instead of SQL." });
-  return <div ref={localNav.root} className="workbench mg-shell" data-side={side} data-shared-explorer={!!shared}>
+  return <div ref={localNav.root} className="workbench mg-shell"
+    data-guide={view === "diagram" ? "diagram" : view === "aggregation" ? "aggregation" : view === "collection" ? "documents" : "mongodb"} data-side={side} data-shared-explorer={!!shared}>
     {localNav.rail}
     <header className="top-bar"><span className="wordmark">DataStratum</span><span className="divider" />
       <span className="workspace-name"><Icon name="workspace" />Local workspace</span>

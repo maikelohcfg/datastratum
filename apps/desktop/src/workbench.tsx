@@ -1,3 +1,4 @@
+import type { GuideTopic } from "./context-help";
 import { ConnectedHome, ProfilesHome } from "./workbench-home";
 import { mergeCommands, useNativeWorkbenchMenu } from "./workbench-navigation";
 import { RailBrand } from "./brand";
@@ -885,8 +886,33 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
     }
   });
 
+  function guideTopic(): GuideTopic {
+    if (activeQuery) return "sql";
+    if (activeObject) return "tables";
+    if (activeBuilder) return "builder";
+    if (activeImport) return "importData";
+    if (activeCustomerCompare) return "comparison";
+    if (fixtureActive) return "privateFixture";
+    if (activeTransfer) return "transfer";
+    if (activeAi || activeIndex) return "assistant";
+    if (mcpPlans.activeTab || externalActive) return "clients";
+    if (historyActive) return "history";
+    if (draftsActive) return "drafts";
+    if (liveDiagramActive || diagramActive) return "diagram";
+    if (designer.active) return "designer";
+    if (adminActive) return "admin";
+    if (backupActive) return "backup";
+    if (planActive) return "migration";
+    if (comparisonActive) return "schemaCompare";
+    if (snapshotPanel) return "schema";
+    if (portableActive) return "workspace";
+    if (utilityActive) return activeName === "export-plugins" ? "formatters" : "jobs";
+    return target ? "postgresql" : "home";
+  }
+
   return (
-    <div className={`workbench${activeQuery ? " sql-active" : ""}${libraryActive ? " history-active" : ""}${(snapshotPanel || activeTransfer || activeCustomerCompare) ? " snapshot-active" : ""}${snapshotNavigation ? " snapshot-nav-open" : ""}`} data-shared-explorer={!!shared && area === "Explorer"} style={{ "--side-width": (layout.sideOpen ? sideWidth : 0) + "px" } as CSSProperties}>
+    <div data-guide={guideTopic()}
+      className={`workbench${activeQuery ? " sql-active" : ""}${libraryActive ? " history-active" : ""}${(snapshotPanel || activeTransfer || activeCustomerCompare) ? " snapshot-active" : ""}${snapshotNavigation ? " snapshot-nav-open" : ""}`} data-shared-explorer={!!shared && area === "Explorer"} style={{ "--side-width": (layout.sideOpen ? sideWidth : 0) + "px" } as CSSProperties}>
       <nav className="rail" aria-label="Workbench areas">
         <RailBrand/>
         {areas.map(name => <button className="rail-button" key={name} aria-controls="side-panel"
@@ -946,7 +972,7 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
           {queryTabs.map(tab => <button key={tab.id} className="tree-item" aria-current={activeQuery === tab.id ? "true" : undefined}
             onClick={() => setActiveQuery(tab.id)}><Icon name="code" />{tab.status.draftTitle ?? tab.name}</button>)}
           {!queryTabs.length && <p className="side-note"><Icon name="code" />No SQL editors open.</p>}</>}
-        {area === "Activity" && <><SideHeading name="Activity" /><Suspense fallback={<p role="status">Opening export history…</p>}><ExportHistory store={jobs}/></Suspense><h2 className="side-section">Current session</h2>
+        {area === "Activity" && <><SideHeading name="Activity" /><Suspense fallback={<p role="status">Opening export history…</p>}><ExportHistory store={jobs}/></Suspense><h2 data-guide-panel="activity" className="side-section">Current session</h2>
           {latest ? <div className="side-note"><Icon name="check" /><span title={latest.operation}>Read schema {latest.schema}
             <small>{latest.count} {latest.count === 1 ? "object" : "objects"} on the last page</small></span></div>
             : <p className="side-note"><Icon name="activity" />No session activity to display.</p>}</>}

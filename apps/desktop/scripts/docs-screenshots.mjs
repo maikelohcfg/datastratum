@@ -1,4 +1,4 @@
-// Render the documentation pictures from the built interface with the fictional sample shop.
+// Render the public guide from the built interface using fictional desktop fixtures.
 // Run `pnpm desktop:build` first, then `pnpm docs:pictures [output folder]`.
 // Write light and dark PNGs to docs/images unless given another folder.
 // The screenshots show the built interface with sample data in headless Chromium.
@@ -8,6 +8,8 @@ import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
 import { preview } from "vite";
 import { browserHost } from "../tests/browser-ux-fixture.mjs";
+import { pageHost } from "../tests/page-host.mjs";
+import { journeys } from "./docs-journeys.mjs";
 import { multiHost } from "../tests/multi-connection-browser.mjs";
 
 // Answers the SQLite commands the sample shop uses with the rows the desktop seeds (src-tauri/src/workbench/sqlite_files/sample.rs).
@@ -193,8 +195,12 @@ async function main() {
   const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROME_BIN });
   try {
     let saved = 0;
-    for (const scheme of ["light", "dark"]) saved += await pictures(browser, origin, out, scheme);
-    const expected = 2 * Object.keys(scenes).length;
+    const themes = ["light", "dark"];
+    const scenes = Object.entries({ ...shopScenes, ...journeys })
+      .filter(([name]) => !process.env.DOCS_SCENES || new RegExp(process.env.DOCS_SCENES).test(name));
+    if (!scenes.length) throw new Error("No matching scenes");
+    for (const scheme of themes) saved += await pictures(browser, origin, out, scheme, scenes);
+    const expected = themes.length * scenes.length;
     if (saved !== expected) throw new Error(`Saved ${saved} of ${expected} pictures.`);
   } finally {
     await browser.close();
@@ -237,7 +243,22 @@ function assistantHost() {
 
 // The two server browsers use the same fictional orders and cache as the wide-grid tests.
 const engines = { "mongodb-browse": "MongoDB", "redis-edit": "Redis 7.4.12" };
-const scenes = {
+const shopScenes = {
+  async "find-data"(page, button) {
+    await button("Find data").click();
+    await page.getByLabel("Search loaded objects").fill("order");
+  },
+  async "cell-edit"(page, button) {
+    await page.getByRole("gridcell", { name: /^status, row 1,/ }).dblclick();
+    await button("Save cell").waitFor();
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.insertText("Pending");
+    await page.waitForFunction(() => document.activeElement.value === "Pending");
+  },
+  async "help"(page) {
+    await page.keyboard.press("F1");
+    await page.getByRole("dialog", { name: "Workbench guide" }).waitFor();
+  },
   async "mongodb-browse"(page) {
     await page.locator("#window-explorer").getByRole("button", { name: "orders", exact: true }).click();
     await page.getByRole("grid", { name: "Document fields" }).getByText("421810", { exact: true }).waitFor();
@@ -294,37 +315,79 @@ const scenes = {
 // The assistant state each scene starts from.
 const assistants = { "ai-integrations": "shared", "ai-request": "request" };
 
-async function pictures(browser, origin, out, scheme) {
+// Check the topic in the very state the reader sees, after taking the picture.
+// The help dialog stays local. These scenes never launch the system browser.
+const expectedTopics = {
+  "postgresql-connection": "postgresql", "mariadb-connection": "mariadb", "valkey-connection": "valkey",
+  appearance: "appearance", "redis-connection": "redis", "mongodb-connection": "mongodb", "mysql-connection": "mysql",
+  "connection-error": "connectionError", "sql-server-table": "tdsTable", tsql: "tsql", "mysql-sql": "mysqlSql",
+  "duckdb-edit": "duckTable", "file-error": "fileHelp", "assistant-access": "clients",
+  home: "home", "connection-chooser": "connections", "connection-test": "sqlserver", ssh: "security",
+  "first-launch": "privacy", privacy: "privacy", shortcuts: "navigation", commands: "navigation",
+  "find-data": "navigation", "switch-tabs": "navigation", "saved-profiles": "connections",
+  help: "sqliteTable", "cell-edit": "sqliteTable", "sample-shop-orders": "sqliteTable", "sample-shop-query": "sqliteSql",
+  "sample-shop-review": "sqliteTable", "sample-shop-diagram": "diagram", "sqlite-open": "sqlite",
+  postgresql: "tables", mysql: "mysql", mariadb: "mysqlTable", "sql-server": "sqlserver",
+  duckdb: "duckdb", parquet: "duckTable", "parquet-sql": "duckSql", analytics: "analytics",
+  "mongodb-browse": "documents", "mongodb-filter": "documents", "mongodb-fields": "documents",
+  "mongodb-edit": "editDocument", "mongodb-insert": "documentChanges", "mongodb-delete": "documentChanges",
+  "mongodb-aggregation": "aggregation", "redis-browse": "keys", "redis-add": "keys", "redis-delete": "keys",
+  "redis-edit": "string", valkey: "keys", hash: "hash", recovery: "recovery",
+  "query-builder": "builder", estimate: "estimate", parameters: "parameters", drafts: "drafts", history: "history",
+  export: "exportTable", "sql-export": "exports", activity: "activity", import: "importData", transfer: "transfer",
+  mapping: "transfer", differences: "comparison", "private-fixture": "privateFixture",
+  snapshots: "schema", comparison: "schemaCompare", migration: "migration", "physical-diagram": "diagram",
+  "postgres-diagram": "diagram", "mongodb-diagram": "diagram", "redis-diagram": "diagram", "parquet-diagram": "diagram",
+  structure: "diagram", designer: "designer", administration: "admin", backup: "backup", restore: "backup",
+  "ai-integrations": "clients", "ai-request": "sqliteTable", providers: "assistant", assistant: "assistant",
+  "assistant-draft": "assistant", "assistant-index": "assistant", "assistant-explore": "assistant", "assistant-review": "assistant",
+  workspace: "workspace", jobs: "jobs", formatter: "formatters",
+};
+
+async function pictures(browser, origin, out, scheme, scenes) {
   let saved = 0;
-  for (const [name, scene] of Object.entries(scenes)) {
+  for (const [name, scene] of scenes) {
     const engine = engines[name];
-    const size = engine ? { viewport: { width: 1536, height: 864 }, deviceScaleFactor: 1.25 }
+    const size = journeys[name] ? { viewport: { width: 1360, height: 830 }, deviceScaleFactor: 1.25 } : engine ? { viewport: { width: 1536, height: 864 }, deviceScaleFactor: 1.25 }
       : { viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2 };
     const page = await browser.newPage({ ...size, colorScheme: scheme, locale: "en-US", timezoneId: "UTC" });
-    page.setDefaultTimeout(8000);
+    page.setDefaultTimeout(5000);
+    await page.addInitScript(pageHost, { emptyInbox: !assistants[name] });
     const problems = [];
     page.on("pageerror", error => problems.push(error.message));
     // Nothing may leave the machine: block and report any request outside the local preview server.
     await page.route(url => !url.href.startsWith(origin + "/"), route => { problems.push("External request " + route.request().url()); return route.abort(); });
-    if (engine) await page.addInitScript(browserHost, { engine, windowed: true, collections: ["customers", "inventory", "orders", "shipments"] });
-    else await page.addInitScript({ content: `window.hostBlankFixture = true; window.docsAssistants = ${JSON.stringify(assistants[name] ?? "none")}; (${multiHost})(); (${shopHost})(); (${assistantHost})();` });
-    await page.goto(origin);
     const button = label => page.getByRole("button", { name: label, exact: true });
-    if (!engine) {
-      await button("Try a sample database").click();
-      await button("View orders").click();
-      await page.getByRole("gridcell", { name: /^status, row 1,/ }).waitFor();
+    try {
+      if (journeys[name]) await scene(page, button, origin);
+      else {
+        if (engine) await page.addInitScript(browserHost, { engine, windowed: true, collections: ["customers", "inventory", "orders", "shipments"] });
+        else await page.addInitScript({ content: `window.hostBlankFixture = true; window.docsAssistants = ${JSON.stringify(assistants[name] ?? "none")}; (${multiHost})(); (${shopHost})(); (${assistantHost})();` });
+        await page.goto(origin);
+        if (!engine) {
+          await button("Try a sample database").click();
+          await button("View orders").click();
+          await page.getByRole("gridcell", { name: /^status, row 1,/ }).waitFor();
+        }
+        await scene(page, button);
+      }
+      await page.mouse.move(0, size.viewport.height - 1);
+      await page.evaluate(() => document.fonts.ready);
+      await page.waitForTimeout(500);
+      if (problems.length) throw new Error(name + ": " + problems.join("\n"));
+      const file = resolve(out, `${name}-${scheme}.png`);
+      await page.screenshot({ path: file });
+      await page.keyboard.press("F1");
+      const topic = await page.locator(".context-help select").inputValue();
+      if (topic !== expectedTopics[name]) throw new Error("Expected topic " + expectedTopics[name] + ", got " + topic);
+      if (problems.length) throw new Error(problems.join("\n"));
+      console.log("Saved " + file);
+      saved++;
+    } catch (error) {
+      console.error(name, problems, (await page.locator("body").innerText()).slice(-600), error.message);
+    } finally {
+      await page.close();
     }
-    await scene(page, button);
-    await page.mouse.move(0, size.viewport.height - 1);
-    await page.evaluate(() => document.fonts.ready);
-    await page.waitForTimeout(500);
-    if (problems.length) throw new Error(name + ": " + problems.join("\n"));
-    const file = resolve(out, `${name}-${scheme}.png`);
-    await page.screenshot({ path: file });
-    console.log("Saved " + file);
-    saved++;
-    await page.close();
   }
   return saved;
 }

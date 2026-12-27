@@ -3,7 +3,7 @@ import { aiContextBridge } from "./ai-context-browser.mjs";
 
 // Wraps the AI context bridge with an instrumented provider registry. The registry
 // keeps keys on the native side: the WebView only ever sees a key status.
-function providerBridge() {
+export function providerBridge() {
   const f = window.aiFixture, inner = window.__TAURI_INTERNALS__.invoke;
   const r = window.providerFixture = { calls:[], localOnly:false, codexPath:"/opt/codex/bin/codex", codexRefusal:null, choice:null, providers:[], next:0, keys:new Set(), failModels:false };
   // As the host: only a loopback Ollama endpoint, whose model is checked before each request,

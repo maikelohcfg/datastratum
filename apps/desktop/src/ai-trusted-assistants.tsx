@@ -27,7 +27,7 @@ function Confirm({ title, action, close, children }: { title: string; action: st
     node.showModal(); cancel.current?.focus();
     return () => { node.close(); if (opener instanceof HTMLElement && opener.isConnected) opener.focus(); };
   }, []);
-  return <dialog ref={dialog} className="mcp-modal" aria-labelledby={id} onCancel={event => { event.preventDefault(); close(false); }}>
+  return <dialog ref={dialog} data-guide="clients" className="mcp-modal" aria-labelledby={id} onCancel={event => { event.preventDefault(); close(false); }}>
     <h2 id={id}>{title}</h2>{children}
     <div className="mcp-actions"><button ref={cancel} onClick={() => close(false)}>Cancel</button>
       <button className="mcp-primary" onClick={() => close(true)}>{action}</button></div>

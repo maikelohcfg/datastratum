@@ -22,3 +22,4 @@ An architecture decision record (ADR) explains a decision about shared contracts
 | ADR-026 | A temporary sample shop uses the standard SQLite workbench, with a private file the desktop creates and removes. [Sample shop](0026-sample-shop.md) |
 | ADR-027 | Optional assistant sign-in over loopback HTTP with OAuth, operator-chosen trust, and separate database access for each session. Built for macOS and Linux. Remembered database access for trusted assistants is not built. [Trusted assistants](0027-trusted-assistants.md) |
 | ADR-028 | Proposed: relational transfers read one consistent source snapshot twice, checking first and writing by verified key range, instead of saving the source to disk. Only the review-time refusal from source statistics is built. [Transfers without a source copy](0028-transfer-without-a-source-copy.md) |
+| ADR-029 | Local instructions and explicit, topic-restricted browser navigation to the public [user guide](0029-user-guide.md). |

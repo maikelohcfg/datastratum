@@ -43,6 +43,11 @@ Reloading the window, including the reload after its page crashes, closes its SQ
 
 ### Export SQL results
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/activity-dark.png">
+  <img src="../images/activity-light.png" width="1280" alt="Activity shows the published preview.csv file and its export status.">
+</picture>
+
 Open a completed result in PostgreSQL, MySQL, MariaDB, SQLite, DuckDB or SQL Server. Choose up to 1,000 rows per page and enter a page number to jump through a large result. Wide rows can reduce the number shown per page. DataStratum keeps captured rows in bounded native storage and spills larger captures to private temporary files.
 
 Choose **Export loaded rows…** for the selected result set. **Entire result** writes every row from the original run, even if the source data has changed. **Current page** writes the exact page you are viewing. If a capture limit was reached, DataStratum marks the result as partial and lists the export scopes still available. Pick CSV, Spreadsheet CSV or JSON and choose the destination before starting.
@@ -59,7 +64,17 @@ The export job records whether its statement was sent inside a transaction that 
 
 CSV keeps duplicate headings in order. JSON needs unique headings and preserves exact numeric values as strings. The query result formats remain bounded by native protocol and writer limits. Parquet requires a lossless declared column schema and remains available for qualifying table exports.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/sql-export-dark.png">
+  <img src="../images/sql-export-light.png" width="1280" alt="Export loaded rows showing the retained result size and destination choice.">
+</picture>
+
 ### Use SQL parameters
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/parameters-dark.png">
+  <img src="../images/parameters-light.png" width="1280" alt="Parameters inspector for an exact numeric amount and a text note.">
+</picture>
 
 1. Type a query such as `SELECT :amount::numeric AS amount, $1::text AS note;`. Choose **Run statement**, **Run selection**, or **Run all**. The inspector lists the parameters used by those statements and the lines where they occur. **Parameters** also opens the inspector for setup before a run.
 2. Enter the exact text for each value. Choose **Empty text** to bind a zero-length string or **SQL NULL** to bind a null. Typing a decimal such as `9007199254740993.0700` preserves all its digits. A repeated key uses the same value in every statement in the reviewed scope.
@@ -69,6 +84,11 @@ Values live in the editor session’s memory. Closing the tab or replacing the c
 
 ### Inspect a PostgreSQL estimated plan
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/estimate-dark.png">
+  <img src="../images/estimate-light.png" width="1280" alt="Estimated PostgreSQL plan tree with a limit, nested loop and index scan.">
+</picture>
+
 1. Place the cursor in one statement or select one complete statement. Choose **Estimate**. For example, try `SELECT id, total FROM public.orders WHERE customer_id = :customer_id::bigint` on a PostgreSQL database with such a table. Supply a customer id and choose **Estimate statement**. The database plans the statement on this editor's connection.
 2. In **Plan**, select a node to see the relation or index, startup and total costs, estimated rows and average row width. Costs use PostgreSQL planner units. Use the arrow keys to move through the tree, Left or Right to collapse and expand, and Enter for details. **Estimated statement** shows the SQL and range used for that estimate.
 3. Switch back to **Results** or **Messages** to inspect the previous SQL run. Editing the SQL, changing the reviewed range or changing a bound value marks the plan as an earlier estimate. Choose **Estimate again** to request the new plan.
@@ -76,6 +96,11 @@ Values live in the editor session’s memory. Closing the tab or replacing the c
 The action supports queries, including VALUES and CTEs, and PostgreSQL INSERT, UPDATE, DELETE and MERGE. The workbench uses `EXPLAIN (ANALYZE FALSE, FORMAT JSON)`. Cancelling an active estimate displays the confirmed outcome when PostgreSQL replies.
 
 ### Reopen a query from history
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/history-dark.png">
+  <img src="../images/history-light.png" width="1280" alt="Query history with a selected statement template and the recording period.">
+</picture>
 
 On PostgreSQL choose **Tools → Query history**. Search loaded entries by command, status or displayed date. For example, type `failed` to narrow the list. Choose **Load more** to include older entries. Searching does not read SQL text or rerun a statement.
 
@@ -87,6 +112,11 @@ Identifiers such as table and column names can appear in a saved template. Comme
 
 ### Keep and recover private SQL drafts
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/drafts-dark.png">
+  <img src="../images/drafts-light.png" width="1280" alt="Private drafts showing the stored SQL for Orders.sql beside the draft list.">
+</picture>
+
 Choose **Tools → Private drafts** to find saved SQL for this PostgreSQL connection. When several drafts are listed, search the titles and dates. Press **Enter** on a single match to inspect the draft or **Escape** to clear the search.
 
 1. Connect using a saved PostgreSQL profile. In the SQL tab you want to keep, choose **Keep draft on this device…** and confirm **Keep draft**. DataStratum saves the exact editor text, including comments, incomplete statements and typed literals. Anyone using your device account can read it. The other SQL tabs keep their existing storage choice.
@@ -95,6 +125,11 @@ Choose **Tools → Private drafts** to find saved SQL for this PostgreSQL connec
 4. **Remove…** deletes the selected device copy. An open tab keeps its current text in memory. After a profile change, **Earlier revisions** lets you read, copy or remove the SQL saved against the old settings. Editors opened through the environment launcher are temporary.
 
 ## Build a PostgreSQL query
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/query-builder-dark.png">
+  <img src="../images/query-builder-light.png" width="1280" alt="PostgreSQL query builder showing the source table and generated SQL.">
+</picture>
 
 1. Open a table or view in **Explorer** and choose **Query builder** on its Data tab. The draft starts with the first visible field and a limit of 100 rows.
 2. Choose **Add join** to follow an outgoing foreign key. An **INNER** join keeps matching rows. A **LEFT** join also keeps source rows with no related match. Composite keys use all the column pairs shown.
@@ -112,8 +147,20 @@ Choose **Tools → Private drafts** to find saved SQL for this PostgreSQL connec
 
 If a query fails or is cancelled before returning a row, **Messages** opens with the outcome and any database error code. For example, error 1242 means a subquery returned multiple rows where SQL expected one value. When the server sends some rows before an error, you can inspect those rows in **Results**. Check the warning before treating them as complete.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/mysql-sql-dark.png">
+  <img src="../images/mysql-sql-light.png" width="1280" alt="MySQL query results with an unsigned integer, decimal, binary value and local timestamp.">
+</picture>
+
 ## Run T-SQL on SQL Server
 
 Choose **New SQL editor** under a SQL Server database in Explorer. Each editor has its own session and transaction, runs T-SQL batches separated by `GO`, and returns ordered result sets with their native types. **Cancel** works as on the other engines; see [engine compatibility](../verification/engine-compatibility.md) for what a cancel does to an open transaction.
 
 If you choose **Run** while the SQL editor is still looking up completion suggestions, the editor shows that it is waiting. **Cancel**, switching away, or starting to close the tab cancels a waiting submission. Once the batch reaches SQL Server, check the execution receipt and transaction state before deciding whether to run anything again.
+
+In this example, `GO` separates two batches. Check the result selector to switch between the returned sets. The page controls apply to the selected result.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/tsql-dark.png">
+  <img src="../images/tsql-light.png" width="1280" alt="SQL Server editor with two batches divided by GO and the first batch selected in Results.">
+</picture>

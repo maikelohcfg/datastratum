@@ -86,6 +86,8 @@ The frontend calls the host through small per-feature modules (`apps/desktop/src
 
 `datastratum-desktop` registers its commands in `tauri::generate_handler!` in `apps/desktop/src-tauri/src/main.rs` and its state with `app.manage(...)`. It owns database sessions, credentials, approvals for database changes and disclosures, the local scheduler, the MCP host and plugin execution. Its private state directory (`DATASTRATUM_STATE_DIR`, or the platform's local application data directory) holds the profile, activity, history and draft databases, created with owner-only permissions.
 
+The desktop selects [contextual help](adr/0029-user-guide.md) locally. Only an explicit browser action asks the host to open a public link from the built-in topic catalog. The static site runs separately on GitHub Pages.
+
 ### CLI
 
 `datastratum` is a separate process with its own headless lifecycle. It links the same shared crates and engine crates and calls them directly. It does not talk to the desktop, does not use saved profiles or the credential store, and reads connection settings from its environment (`PGHOST`, `PGUSER`, `PGDATABASE`, `PGPASSWORD`, `PGSSLROOTCERT` and related variables for PostgreSQL; `MSSQL_*` for SQL Server; `DS_MONGO_*` for MongoDB). It records activity in its own `--state-dir`. Subcommands include `connections test`, `schema objects`, `query`, `snapshot`, `diff`, `export`, `job inspect|run`, `documents` and `sqlserver`. See the [CLI guide](../apps/cli/README.md).
