@@ -37,7 +37,7 @@ tokio = { version = "1", features = ["macros","rt-multi-thread","signal"] }
 uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
-rusqlite = "0.41"
+rusqlite = "0.44"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
