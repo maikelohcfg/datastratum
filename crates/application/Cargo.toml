@@ -36,5 +36,5 @@ uuid = { version = "1", features = ["v4"] }
 libc = { version = "0.2", optional = true }
 
 [dev-dependencies]
-rusqlite = "=0.41.1"
+rusqlite = "=0.44.0"
 tempfile = "3"
