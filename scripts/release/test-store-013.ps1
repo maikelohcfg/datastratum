@@ -38,6 +38,8 @@ interface IApplicationActivationManager {
       [MarshalAs(UnmanagedType.LPWStr)] string args, uint options, out uint processId);
 }
 public static class DesktopActivation {
+  [DllImport("kernel32.dll", SetLastError=true)]
+  public static extern bool GetExitCodeProcess(IntPtr process, out uint code);
   public static int Start(string id) {
     uint pid;
     ((IApplicationActivationManager)new AppActivationManager()).ActivateApplication(id, "--smoke-test", 0, out pid);
@@ -48,9 +50,12 @@ public static class DesktopActivation {
     foreach ($attempt in 1..2) {
       $appProcess = Get-Process -Id ([DesktopActivation]::Start($installed.PackageFamilyName + '!DataStratum'))
       Write-Host "Launched $($appProcess.ProcessName) via registered application ID"
+      $processHandle = $appProcess.Handle
       if (!$appProcess.WaitForExit(60000)) { throw 'Windows activation timed out' }
-      Write-Host "Desktop activation $attempt exit $($appProcess.ExitCode)"
-      if ($appProcess.ExitCode -ne 42) { throw 'Desktop smoke exit was not 42' }
+      $exitCode = [uint32]0
+      if (![DesktopActivation]::GetExitCodeProcess($processHandle, [ref]$exitCode)) { throw 'Missing application exit code' }
+      Write-Host "Desktop activation $attempt exit $exitCode"
+      if ($exitCode -ne 42) { throw 'Desktop smoke exit was not 42' }
     }
   } catch { $failures += "Activation: $_"; Write-Warning $_ }
   try {
@@ -65,15 +70,21 @@ public static class DesktopActivation {
     @"
 @echo off
 cd /d "$env:GITHUB_WORKSPACE"
+if not exist "%APPDATA%\Claude" mkdir "%APPDATA%\Claude"
+echo synthetic > "%APPDATA%\Claude\datastratum-fixture-test.txt"
+echo synthetic > "%LOCALAPPDATA%\org.datastratum.desktop\datastratum-fixture-test.txt"
 python scripts\release\installed_sidecars.py "$dir" > "$result.log" 2>&1
 echo %errorlevel% > "$result"
 "@ | Set-Content $testPath -Encoding ASCII
     Invoke-CommandInDesktopPackage -AppId DataStratum -PackageFamilyName $installed.PackageFamilyName -Command "$env:SystemRoot\System32\cmd.exe" -Args "/d /c $testPath" -PreventBreakaway
     for ($i = 0; $i -lt 40 -and !(Test-Path $result); $i++) { Start-Sleep -Seconds 1 }
+    Write-Host "Synthetic Claude path visible outside package: $(Test-Path "$env:APPDATA\Claude\datastratum-fixture-test.txt")"
+    Write-Host "Synthetic state file visible outside package: $(Test-Path "$env:LOCALAPPDATA\org.datastratum.desktop\datastratum-fixture-test.txt")"
+    Get-ChildItem "$env:LOCALAPPDATA\Packages\$($installed.PackageFamilyName)" -Recurse -File -Filter 'datastratum-fixture-test.txt' | ForEach-Object { Write-Host "Fixture at $($_.FullName)" }
     if (Test-Path "$result.log") { Get-Content "$result.log" }
     if (!(Test-Path $result) -or [int](Get-Content $result) -ne 0) { throw 'Sidecars under package identity failed' }
     Write-Host 'Package identity CLI and companion passed'
-  } catch { Write-Warning "Package-context diagnostic unavailable: $_" }
+  } catch { $failures += "Packaged sidecars: $_"; Write-Warning $_ }
   if ($failures) { throw ($failures -join ', ') }
   $global:LASTEXITCODE = 0
 } finally {
