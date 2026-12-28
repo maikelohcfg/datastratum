@@ -57,6 +57,8 @@ Choose **Browse data** for filtering, sorting and paging. A DuckDB database open
 
 ## Query a DuckDB table or Parquet file
 
+[Query a Parquet file without importing it](https://www.youtube.com/shorts/XZyPWeo3YT4) (YouTube, 0:38)
+
 On a **Connection** receipt, select a database table or open a Parquet file and choose **New query**. The editor opens with an unsent SELECT for that table or for the Parquet relation `selected_file`. Each query tab keeps its original relation. You can return to **Connection**, choose a different table and open a second tab.
 
 Use **Run statement** at the cursor, **Run selection** after selecting complete statements, or **Run all** for the whole tab. **Format SQL** reflows a supported draft or selection. **Undo formatting** restores its text and selection. The read-only editor supports column projections, filters, ordering, limits and aggregates such as COUNT and SUM over the selected relation.

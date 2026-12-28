@@ -1,5 +1,7 @@
 # MariaDB
 
+[Check a MariaDB connection and update a record](https://www.youtube.com/watch?v=PejTnalD7kE) (YouTube, 3:46)
+
 ## Set up a profile
 
 Select **MariaDB** even when a MySQL profile uses the same port. Check the engine under **Connection path**. The server identity is unchecked until the test or connection returns.

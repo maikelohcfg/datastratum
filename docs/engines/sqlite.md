@@ -1,5 +1,7 @@
 # SQLite
 
+[Open, create and edit a SQLite database](https://www.youtube.com/watch?v=KBwvMql4zNo) (YouTube, 5:00)
+
 ## Try a temporary database
 
 On Home choose **Try a sample database → View orders**. Use **Filter rows** to show orders with status `Shipped`. Orders **101** and **103** should remain. [Change a value and inspect the diagram](../getting-started.md). Disconnecting discards this sample.

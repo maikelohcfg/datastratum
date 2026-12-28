@@ -2,6 +2,8 @@
 
 Use **Tools → AI integrations** to let an assistant work with a database you choose. The assistant starts a local MCP companion. DataStratum holds the database connection and asks you what to share. You can verify the connection before giving the assistant any database access.
 
+[Connect Codex to PostgreSQL through MCP](https://www.youtube.com/watch?v=hw2KWuGAV00) (YouTube, 7:00)
+
 **Start with Explore and one table.** The assistant can explain the visible structure without reading rows. Shared information may be retained by the assistant or sent to its provider. Use the [built-in assistant](guide/assistant.md#configure-ai-providers) separately if you want to choose a provider inside DataStratum.
 
 ## Connect once, then approve each conversation when it needs access

@@ -1,5 +1,7 @@
 # SQL Server
 
+[Choose a SQL Server database and run T-SQL](https://www.youtube.com/watch?v=dzOrNpy9hxQ) (YouTube, 4:40)
+
 ## Choose the correct database
 
 1. Choose **SQL Server**. Enter the host, port, SQL login and database. Leaving the database blank starts in `master`. Use the protected password prompt and [check the negotiated encryption](../guide/connections.md#connect-to-sql-server).

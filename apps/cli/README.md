@@ -2,6 +2,8 @@
 
 Use the bundled `datastratum` command to run a saved query, compare snapshots or inspect a job without opening the desktop app. To follow along with a graphical view, see the [desktop guide](../../docs/guide/README.md).
 
+[Automate database tasks with the DataStratum CLI](https://www.youtube.com/watch?v=vOIE1HTM-xc) (YouTube, 8:59)
+
 ## Find the command-line tool
 
 After [installing DataStratum](../../docs/guide/install.md), open a terminal and run `datastratum --help`. You should see a list of commands, including `query`, `job`, `sqlserver` and `documents`. This step needs no database connection.

@@ -26,6 +26,8 @@ An external reference names a visible target outside the saved tables. If the ca
 
 ## Compare two saved PostgreSQL schemas
 
+[Compare and synchronize PostgreSQL schemas](https://www.youtube.com/watch?v=ZLif5sP-fDE) (YouTube, 8:00)
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../images/comparison-dark.png">
   <img src="../images/comparison-light.png" width="1280" alt="A comparison of two PostgreSQL captures with the migration plan action.">
@@ -70,6 +72,8 @@ If a CHECK validation fails on existing rows, the run ends as **First transactio
 
 ## Create a PostgreSQL table
 
+[Design PostgreSQL tables and explore relationships](https://www.youtube.com/watch?v=DteQKnqngP4) (YouTube, 6:59)
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../images/designer-dark.png">
   <img src="../images/designer-light.png" width="1280" alt="Table designer showing the generated CREATE TABLE statement for shipments.">
@@ -86,6 +90,8 @@ Select the table in Explorer and choose **Open table designer**. Enter a column 
 After application, choose **Verify from fresh session** to read the actual column, constraint, index and preserved definitions. If the app closes during commit, reconnect to the original database and reopen the same table’s designer. Its saved receipt can distinguish the reviewed shape, the original shape, a different definition and a writer that is still active. Quitting while the change is being applied asks first, but does not stop it: PostgreSQL applies it entirely or not at all, and one whose commit was under way shows as unknown at the next start, for you to verify.
 
 ## Back up and restore a PostgreSQL database
+
+[Back up a PostgreSQL database and test the restore](https://www.youtube.com/watch?v=Hgdh2s9BRiE) (YouTube, 6:59)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../images/backup-dark.png">

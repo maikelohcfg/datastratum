@@ -1,5 +1,7 @@
 # DuckDB
 
+[Analyze sales by region in DuckDB](https://www.youtube.com/watch?v=MfFj4OPsLt8) (YouTube, 6:00)
+
 ## Preview a database
 
 1. Choose **DuckDB → Choose file…**. Select a local database and check its path. Leave **Read only** selected to explore. Choose **Open database**.

@@ -2,6 +2,8 @@
 
 Use **Sample shop** to try DataStratum with fictional data. It runs on your computer in a temporary SQLite database. You can finish the walkthrough without writing SQL or setting up a server.
 
+[Follow the sample shop walkthrough](https://www.youtube.com/watch?v=itJjZT7QG1U) (YouTube, 5:00)
+
 If you haven't opened DataStratum yet, [choose an installer](guide/install.md). This is a technical preview. Use disposable data for evaluation.
 
 ## Find the two shipped orders

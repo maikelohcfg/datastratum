@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { withBase } from "vitepress";
-import { engines } from "../../pages.mjs";
+import { engines, youtube } from "../../pages.mjs";
 import GuideShot from "./GuideShot.vue";
 
 const groups = [
@@ -31,7 +31,10 @@ const tasks = [
           <a :href="withBase('/getting-started.html')">Try the sample shop <span aria-hidden="true">→</span></a>
           <a :href="withBase('/guide/connections.html')">Connect a database</a>
         </div>
-        <p class="guide-install">New here? <a :href="withBase('/guide/install.html')">Install DataStratum</a></p>
+        <div class="guide-install">
+          <a :href="withBase('/guide/install.html')">Install DataStratum</a>
+          <a :href="youtube" target="_blank" rel="noopener noreferrer">Watch tutorials on YouTube <span aria-hidden="true">↗</span></a>
+        </div>
       </div>
       <GuideShot name="sample-shop-orders" :width="2560" :height="1600" hero alt="The sample shop filtered to the two shipped orders, 101 and 103."/>
     </header>

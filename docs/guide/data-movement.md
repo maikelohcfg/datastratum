@@ -2,6 +2,8 @@
 
 Transfers, imports and comparisons read from one database and, except for comparisons, write to another after you review the plan.
 
+[Transfer data from PostgreSQL to MySQL](https://www.youtube.com/watch?v=U2QK4ihxnB0) (YouTube, 8:00)
+
 ## Transfer data or migrate schema and data
 
 <picture>
@@ -55,6 +57,8 @@ After **Start copy**, keyboard focus moves to **Running**. If you stay on the st
 When a relational transfer stops at one table before any writes to that table, open its receipt and choose **Repair mapping…** where available. Keep or change its mapping, or explicitly skip the table. Review the repaired transfer and its destination, then approve it. The other table mappings and write modes carry forward. The original receipt remains available in **Recent receipts**. A table with an uncertain write needs verification before it can be considered for further work.
 
 ## Import a local file into PostgreSQL
+
+[Import a CSV file into PostgreSQL](https://www.youtube.com/watch?v=U8SDE_5tL9I) (YouTube, 5:59)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../images/import-dark.png">

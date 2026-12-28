@@ -2,7 +2,11 @@
 
 The assistant is optional. Each request DataStratum sends to a model is shown for review before it is sent. With the Codex app server, you review what DataStratum sends to Codex; Codex adds its own instructions before contacting its provider, so that part is not shown.
 
+[Ask the assistant about a PostgreSQL table](https://www.youtube.com/watch?v=nUdJds_Ik9I) (YouTube, 6:00)
+
 ## Configure AI providers
+
+[Set up a local model with Ollama](https://www.youtube.com/watch?v=7REKNLfK01I) (YouTube, 6:00)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../images/providers-dark.png">

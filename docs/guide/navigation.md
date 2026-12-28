@@ -2,6 +2,8 @@
 
 Use **Home** to start a task and **Explorer** to move between connections. An open tab keeps its own target. Check the database and environment on the tab before you run a query or save an edit.
 
+[Switch tabs, find commands and open help](https://www.youtube.com/watch?v=tFJ_4yRGsao) (YouTube, 3:00)
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../images/home-dark.png">
   <img src="../images/home-light.png" width="1280" alt="Home with server engines, local file choices and the temporary sample database.">
@@ -27,6 +29,8 @@ Drag the right edge of Explorer or focus **Explorer width** and use the arrow ke
 </picture>
 
 ## Get help without leaving your work
+
+[Get help for the current view with F1](https://www.youtube.com/shorts/CtdaUiPHCQc) (YouTube, 0:36)
 
 Press **F1** in the workbench or choose **Help** on the rail. The guide starts with steps for the current view. Change **Help topic** to look up another task, or choose **Troubleshooting and recovery**. **Escape** closes help and leaves the underlying task open.
 

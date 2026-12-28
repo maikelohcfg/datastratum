@@ -1,6 +1,6 @@
 import { defineConfig } from "vitepress";
 import { version } from "../../package.json";
-import { base, sections, repository, engines } from "../pages.mjs";
+import { base, sections, repository, engines, youtube } from "../pages.mjs";
 
 const links = items => items.map(([slug, text]) => ({ text, link: "/" + slug }));
 const versionLabel = process.env.DOCS_RELEASE ? "v" + version : "Development";
@@ -27,7 +27,10 @@ export default defineConfig({
     ],
     sidebar: sections.map(([text, items]) => ({ text, collapsed: false, items: links(items) })),
     outline: { level: [2, 3], label: "On this page" },
-    socialLinks: [{ icon: "github", link: repository }],
+    socialLinks: [
+      { icon: "youtube", link: youtube, ariaLabel: "DataStratum on YouTube" },
+      { icon: "github", link: repository },
+    ],
     footer: { message: "DataStratum · Apache License 2.0" },
   },
 });

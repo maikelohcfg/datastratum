@@ -2,6 +2,8 @@
 
 Table Data shows a table page by page with its native types. You can filter, sort, edit single cells and review inserts and deletions before they are written.
 
+[Edit a row and resolve a conflict](https://www.youtube.com/watch?v=u-cfF-3Z_D8) (YouTube, 6:00)
+
 ## Use Table Data
 
 Select a table or view on Home or in Explorer to open its first page. With many objects, type part of a name on Home. Press **Enter** if only one loaded object matches. Check the database and schema above the list. If your table is in a different schema, expand that schema in Explorer.
@@ -32,6 +34,8 @@ The count describes the data when the count ran. Other sessions can change the t
 </picture>
 
 ### Large tables on PostgreSQL
+
+[Navigate a large PostgreSQL table](https://www.youtube.com/watch?v=hxaZ667kle8) (YouTube, 5:00)
 
 PostgreSQL Table Data has no ceiling on how far you can browse. Every page is one bounded read, however deep it is in the table.
 

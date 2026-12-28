@@ -2,6 +2,8 @@
 
 A paired MCP client such as Codex or Claude Code can see only what you grant it. What you share goes to the assistant and from there to its model provider. A SQL grant reads with the saved login's own rights, which can reach other schemas or databases on that server, so [use a login with few rights](#let-a-paired-client-run-its-own-read-only-sql). [AI integrations](../ai-integrations.md) covers setup by client.
 
+[Control what an MCP client can read and change](https://www.youtube.com/watch?v=_yjPXvEHmyg) (YouTube, 7:00)
+
 ## Pair an external MCP client
 
 Open **Tools → AI integrations → Connect assistant**. Choose your app and follow its setup instructions. You set this up once per app. After that, each conversation that needs DataStratum asks you for approval separately, with two exceptions: an app you [trust after it signs in](#trust-an-assistant-that-signs-in), and an assistant that proves its own signing key and has [remembered access](#remembered-access). Codex and Claude Code hold no such key.

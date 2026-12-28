@@ -1,5 +1,7 @@
 # Parquet
 
+[Query Parquet files and join them with DuckDB tables](https://www.youtube.com/watch?v=ve5TJlH2R5k) (YouTube, 6:00)
+
 ## Open a file and inspect rows
 
 Choose **Parquet → Choose file…**, check the path and choose **Open Parquet**. Select **Browse data** for rows, filters and sorting. For a quick sample choose **Preview rows** on the connection receipt. The selected file stays read-only.

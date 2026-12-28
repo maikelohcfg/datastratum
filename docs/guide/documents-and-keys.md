@@ -26,6 +26,8 @@ If the host recorded **Outcome unknown**, use the verification action in the rec
 
 ## Browse a MongoDB collection
 
+[Find a field in a wide collection](https://www.youtube.com/shorts/jredufui5ds) (YouTube, 0:37)
+
 Choose a collection on Home or in **Explorer**. Its first page opens immediately. To find a collection in a long list, search the loaded names. Press **Enter** on a single match. If there are more collections, load the next batch before ruling out a name. Views and time series collections are excluded because their `_id` values may repeat, which can cause paging to skip documents.
 
 The grid opens at full width. Choose a cell to select its document.
@@ -76,6 +78,8 @@ After five seconds a slow read offers **Keep waiting** and **Cancel**. Cancel re
 - **A change in paging speed** can follow an index replacement or an array appearing in the field. DataStratum rechecks index eligibility on each page. If the index stops qualifying, the app uses the fallback for subsequent pages until you change the sort or filter.
 
 ## Edit a MongoDB document
+
+[Edit a MongoDB document](https://www.youtube.com/shorts/OVo0TZ4UmYs) (YouTube, 0:37)
 
 1. Choose the pencil next to the document ID. You can also select a cell and choose **Edit document…** to start on that field when possible.
 2. Change one or more supported fields. The ID stays read-only. Search the loaded fields or use **Next fields** and **Previous fields**. The form keeps your edits as you search and change pages.
@@ -134,6 +138,8 @@ For a guarded edit to an Int64 field, use the document inspector.
 
 ## Browse Redis and Valkey keys
 
+[Continue a Redis search after an empty batch](https://www.youtube.com/shorts/_FKfDTl2b9s) (YouTube, 0:35)
+
 Choose **Browse keys** on Home or in Explorer to start one scan. If you opened an idle browser, choose **Start scan**. **Scan next** requests one more server batch. A batch can be empty and still have a continuation. A key can appear again in a later batch. **Restart scan** begins a new iteration. At a size limit the browser keeps the complete keys it has read while the session is usable. When the account lacks permission for `INFO server`, a sufficiently large unread reply can end the session. A lost session clears its batch and selections. Choose **Open new session**, then **Start scan** to continue on a fresh connection.
 
 <picture>
@@ -166,6 +172,8 @@ The workbench requests `SCAN`, `TYPE`, `PTTL` and `GETRANGE` under the connected
 
 ## Edit a Redis or Valkey string
 
+[Edit a Redis string in the key list](https://www.youtube.com/shorts/7YHbRFXNLio) (YouTube, 0:39)
+
 1. Choose **Edit** on the key’s row, double-click the key or focus it and press **F2**.
 2. Enter the replacement. Choose **Review change…** or press **⌘+Enter** or **Ctrl+Enter**. Check the exact key, both byte sequences, the environment, endpoint, database, ACL user and session.
 3. Choose **Apply change** once. DataStratum checks the type and original bytes on the same connection. It preserves the expiry in effect at write time. Persistent keys stay persistent.
@@ -192,6 +200,8 @@ The workbench requests `SCAN`, `TYPE`, `PTTL` and `GETRANGE` under the connected
 Native ACLs govern every command. The guarded edit uses `WATCH`, `TYPE`, `GETRANGE`, `MULTI`, `SET … XX KEEPTTL` and `EXEC`. Conflict cleanup may use `UNWATCH` or `DISCARD`. A fresh observation groups `TYPE` and bounded `GETRANGE` in a read-only transaction so an empty string can be distinguished from an absent key. The same socket then checks `PTTL`. An ACL denial for the expiry leaves the observed bytes available.
 
 ## Browse Redis or Valkey hash fields
+
+[Change one field in a Valkey hash](https://www.youtube.com/shorts/MCNXH7luciQ) (YouTube, 0:37)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../images/hash-dark.png">
