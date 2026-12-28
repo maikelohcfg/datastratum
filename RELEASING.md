@@ -1,6 +1,6 @@
 # Releasing DataStratum
 
-A release is a draft that a maintainer starts by hand on GitHub, reviews and publishes. Publishing the GitHub release starts the user guide deployment and, for eligible versions, a Microsoft Store submission. The one-time repository setup, every variable and secret, signing and the Microsoft Store are in [docs/release-setup.md](docs/release-setup.md). The decision record is [ADR-017](docs/adr/0017-local-release.md).
+A release is a draft that a maintainer starts by hand on GitHub, reviews and publishes. Publishing the GitHub release starts the user guide deployment and, for eligible versions, Microsoft Store packaging. The one-time repository setup, every variable and secret, signing and the Microsoft Store are in [docs/release-setup.md](docs/release-setup.md). The decision record is [ADR-017](docs/adr/0017-local-release.md).
 
 Every installer contains the desktop application, the `datastratum` CLI, the `datastratum-mcp` companion, the DuckDB runtime and the licence files `LICENSE`, `NOTICE`, `THIRD-PARTY-RUST.txt`, `DuckDB-NOTICES.txt`, `third-party-licenses.md`, `monaco-third-party-notices.txt` and `sql-format-worker-licenses.txt`.
 
@@ -61,7 +61,9 @@ After publishing a release or prerelease, check the [User guide workflow](https:
 
 ## 4. Microsoft Store
 
-Publishing a numeric tag such as `v0.1.4` starts [Microsoft Store](https://github.com/maikelohcfg/datastratum/actions/workflows/store.yml). Check both the publication run and the run it dispatches on `main`. The latter verifies the public Windows installer, repackages and tests it on Windows, then submits it to Microsoft for certification. A successful commit can still fail certification. Check the reported submission ID in Partner Center.
+Publishing a numeric tag such as `v0.1.4` starts [Microsoft Store](https://github.com/maikelohcfg/datastratum/actions/workflows/store.yml). Check both the publication run and the run it dispatches on `main`. The latter verifies the public Windows installer, repackages it and tests it on Windows.
+
+By default, **package** leaves a download link and a checksum in the run summary for one day. Submit manually through Partner Center. When a maintainer has configured a Microsoft publishing identity and set `STORE_AUTO_SUBMIT=true`, the workflow instead dispatches **submit** for certification. A successful commit can still fail certification. Check the reported submission ID in Partner Center.
 
 The workflow includes numeric 0.x releases marked as previews. It skips drafts, labelled tags and GitHub prereleases from 1.0 onward. Keep the unsigned MSIX off GitHub Releases. See [Store setup and recovery](docs/release-setup.md#microsoft-store) before retrying any failed submission.
 

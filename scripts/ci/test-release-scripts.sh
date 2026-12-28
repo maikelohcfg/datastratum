@@ -553,7 +553,7 @@ step() {
 for release in 'v0.1.4 true yes' 'v1.0.0 false yes' 'v1.0.0 true no' 'v0.1.4-rc.1 true no' 'main false no'; do
   read -r tag preview dispatch <<< "$release"
   : > "$GH_LOG"
-  step store.yml "Dispatch the published release on main" "$sandbox" TAG="$tag" PRERELEASE="$preview" \
+  step store.yml "Dispatch the published release on main" "$sandbox" TAG="$tag" PRERELEASE="$preview" AUTO_SUBMIT=true \
     RELEASE_ID=71 GITHUB_SHA=abc123 || fail "Store release dispatch"
   if [ "$dispatch" = yes ]; then
     test "$(cat "$GH_LOG")" = "workflow run store.yml --repo owner/name --ref main -f tag=$tag -f mode=submit -f release_id=71 -f revision=abc123" ||
@@ -561,6 +561,14 @@ for release in 'v0.1.4 true yes' 'v1.0.0 false yes' 'v1.0.0 true no' 'v0.1.4-rc.
   else
     test ! -s "$GH_LOG" || fail "unexpected Store dispatch for $tag"
   fi
+done
+for toggle in '' false; do
+  : > "$GH_LOG"
+  step store.yml "Dispatch the published release on main" "$sandbox" TAG=v0.1.4 PRERELEASE=true AUTO_SUBMIT="$toggle" \
+    RELEASE_ID=71 GITHUB_SHA=abc123 GITHUB_STEP_SUMMARY="$sandbox/store-summary" GITHUB_SERVER_URL=https://github.com ||
+    fail "Store package fallback"
+  grep -q 'mode=package' "$GH_LOG" && grep -q 'Automatic submission is off' "$sandbox/store-summary" ||
+    fail "Store access must stay off until explicitly enabled"
 done
 # Both native.yml steps must keep pipefail, which only an explicit bash shell sets.
 for name in "Decide from the changed files" "Report the package builds"; do

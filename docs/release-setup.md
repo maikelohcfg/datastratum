@@ -83,7 +83,7 @@ These do not hide a secret: NUL bytes (git's own binary detection is overridden)
 
 ## 3. Variables and secrets
 
-GitHub installers can be built without any of these settings. The separate [Store workflow](#microsoft-store) requires the three MSIX identity variables and two environment variables for Microsoft sign-in.
+GitHub installers can be built without any of these settings. The [Store workflow](#microsoft-store) requires the three MSIX variables to package the app. Automated submission also needs a Microsoft identity and an explicit opt-in.
 
 **Repository variables**: *Settings › Secrets and variables › Actions*, tab *Variables*, **New repository variable**. Enter the name exactly as below.
 
@@ -144,19 +144,26 @@ Both disk images ran on a development Mac. The release workflow signs the app, C
 
 The [Store listing](https://apps.microsoft.com/detail/9P0C4X1LM21P) uses product `9P0C4X1LM21P`. The approved 0.1.3 package uses version `1.1.3.0`, standard virtualization and only `runFullTrust`. Microsoft signs the Store package.
 
-### Configure publishing once
+### Default setup without a Microsoft publishing identity
+
+With the repository variable `STORE_AUTO_SUBMIT` absent or set to `false`, publication dispatches **package**. GitHub builds and tests the MSIX without running the Microsoft sign-in job. No billing profile or payment method is needed for this workflow. Download the ZIP in the run summary within one day and extract it. Compare the SHA-256 of the MSIX to the summary. Only submit a newer package when there is no open submission. In Partner Center open DataStratum, start an update, replace the x64 MSIX, check that only `runFullTrust` is requested, review the listing and submit for certification.
+
+### Enable automated submission
+
+[Microsoft’s work account setup](https://learn.microsoft.com/en-us/partner-center/enroll/create-work-account) may require a billing account and card even for [Entra ID Free](https://learn.microsoft.com/azure/cost-management-billing/manage/microsoft-entra-id-free). Leave the switch off if you have no suitable tenant.
 
 1. Keep the three repository variables above in sync with **Partner Center › Product management › Product identity**. The [submission API](https://learn.microsoft.com/en-us/windows/uwp/monetize/manage-app-submissions) requires an existing published submission. Check that the app remains free and uses immediate publication after certification.
 2. In **Settings › Environments** create `microsoft-store`. Under **Deployment branches and tags** choose **Selected branches and tags**. Allow only the branch `main`, without a tag rule. Protect changes to workflows and release scripts on main. An environment identity is available to any permitted job targeting that environment with OIDC enabled.
 3. Associate a dedicated Microsoft Entra tenant with the publisher in Partner Center. Register a single-tenant app for DataStratum publishing. Add the app in Partner Center user management with the required Manager role. This role has publisher-wide reach. Use the app only for this workflow. No Azure subscription, paid trial, certificate or client secret is used by the code.
 4. Add a federated identity credential to the app with issuer `https://token.actions.githubusercontent.com`, audience `api://AzureADTokenExchange` and exact subject `repo:maikelohcfg@939605/datastratum@1500111185:environment:microsoft-store`. Use a custom issuer entry if the portal template omits the [immutable repository IDs](https://docs.github.com/en/actions/reference/security/oidc#immutable-subject-claims). Verify the subject again after any repository rename, transfer or OIDC policy change.
 5. Set `STORE_TENANT_ID` and `STORE_CLIENT_ID` in **microsoft-store › Environment variables** to the directory ID and application (client) ID respectively. Run **Actions › Microsoft Store › Run workflow** on `main` with an already published tag and mode `check`. Confirm the reported live version matches Partner Center. This mode reads Microsoft data without creating a submission.
+6. Only after a successful check, set the **repository** variable `STORE_AUTO_SUBMIT` to `true` to submit future eligible releases. Remove the variable to return future releases to package-only mode. This does not cancel runs already dispatched or disable a maintainer’s manual `submit` option.
 
 ### Publish and recover
 
 - Publish a reviewed draft through GitHub. The [Store workflow](../.github/workflows/store.yml) listens for publication in the public upstream repository. Numeric 0.x tags qualify even with GitHub’s prerelease flag, as set by the [release script](../scripts/release/version.py). Labelled tags and prereleases from 1.0 onward are excluded. GitHub suppresses release events from the repository workflow token. If automation ever replaces manual publication, dispatch this workflow explicitly from that publisher.
 - The publication run dispatches on `main` with the tag, release ID and source commit. Windows checks the tag against main, app version, public release digest, checksum and GitHub build attestation. It installs the published NSIS, packs its files using the Windows SDK, unpacks and compares them, then runs desktop and companion smoke checks. The MSIX version is `(major + 1).minor.patch.0`. Thus 0.1.4 becomes 1.1.4.0 and 1.0.0 becomes 2.0.0.0. The optional Store version in **Release draft** only produces a rehearsal artifact.
-- A separate job checks the installer digest again and verifies the tested MSIX hash, identity and exact unsigned manifest before requesting short-lived Microsoft access. It clones the last published submission, replaces the x64 package, updates US release notes and certification instructions, uploads the ZIP and checks the draft again before commit. Check certification separately. Never add the unsigned MSIX to a public release.
+- In `check` or `submit` mode, a separate job checks the installer digest again and verifies the tested MSIX hash, identity and exact unsigned manifest before requesting short-lived Microsoft access. Only `submit` clones the last published submission, replaces the x64 package, updates US release notes and certification instructions, uploads the ZIP and checks the draft again before commit. Check certification separately. Never add the unsigned MSIX to a public release.
 - For a rehearsal run `package` on a published tag. It has no Microsoft access and retains the package for one day. To recover a missed event, inspect the published release and Partner Center, then run `submit` on main with the tag. Leave the optional event fields blank for a manual run. A matching live version or matching processing submission needs no further submission. Older versions and unrelated pending work stop the run.
 - On a timeout or failed commit, check the submission ID and status in Partner Center before any retry. No automatic retries or deletions are made. Avoid editing API-created drafts in the dashboard. Resolve a conflicting draft or failed certification deliberately before resuming. Disable **Microsoft Store** in Actions to pause future submissions. Remove the app’s federated credential to revoke its ability to sign in.
 - Keep the listing’s WebView2 requirement, privacy disclosures, ratings and distribution current. Review any changes to capabilities, listing requirements or package layout separately. Test the certified app on clean Windows 11 x64.

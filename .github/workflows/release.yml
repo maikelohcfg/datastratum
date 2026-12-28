@@ -14,7 +14,7 @@ on:
         required: true
         type: string
       store_version:
-        description: Optional MSIX rehearsal version. Publishing automatically builds the Store version.
+        description: Optional MSIX rehearsal version. Publishing automatically builds the Store package.
         required: false
         type: string
         default: ""

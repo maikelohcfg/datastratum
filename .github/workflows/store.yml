@@ -42,14 +42,22 @@ jobs:
           TAG: ${{ github.event.release.tag_name }}
           RELEASE_ID: ${{ github.event.release.id }}
           PRERELEASE: ${{ github.event.release.prerelease }}
+          AUTO_SUBMIT: ${{ vars.STORE_AUTO_SUBMIT }}
         run: |
           if [[ ! "$TAG" =~ ^v(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,3})$ ]] ||
              [[ "$PRERELEASE" == true && "$TAG" != v0.* ]]; then
             echo "Skipping a labelled or non-production release."
             exit 0
           fi
+          mode=package
+          if [[ "$AUTO_SUBMIT" == true ]]; then
+            mode=submit
+          else
+            echo "::notice::Microsoft access is disabled. Only the Windows package will be prepared."
+            echo "Automatic submission is off. Look for **$TAG · package** in [Microsoft Store runs]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/workflows/store.yml)." >> "$GITHUB_STEP_SUMMARY"
+          fi
           gh workflow run store.yml --repo "$GITHUB_REPOSITORY" --ref main \
-            -f tag="$TAG" -f mode=submit -f release_id="$RELEASE_ID" -f revision="$GITHUB_SHA"
+            -f tag="$TAG" -f mode="$mode" -f release_id="$RELEASE_ID" -f revision="$GITHUB_SHA"
 
   package:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'maikelohcfg/datastratum' && !github.event.repository.private
@@ -95,12 +103,32 @@ jobs:
           PUBLISHER_DISPLAY_NAME: ${{ vars.MSIX_PUBLISHER_DISPLAY_NAME }}
         run: ./scripts/release/package-store.ps1
       - name: Retain the Store package
+        id: artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: microsoft-store-msix
           path: store/
           if-no-files-found: error
           retention-days: 1
+      - name: Show manual submission instructions
+        if: inputs.mode == 'package'
+        shell: pwsh
+        env:
+          DOWNLOAD: ${{ steps.artifact.outputs.artifact-url }}
+          STORE_VERSION: ${{ steps.release.outputs.store_version }}
+          DIGEST: ${{ steps.pack.outputs.digest }}
+        run: |
+          @"
+          ### Package ready · No submission sent to Microsoft
+
+          [Download the tested MSIX and checksum]($env:DOWNLOAD) within one day. Extract the ZIP and verify the MSIX SHA-256.
+
+          $env:DIGEST
+
+          In [Partner Center](https://partner.microsoft.com/dashboard/apps-and-games/overview), open DataStratum (9P0C4X1LM21P). Only replace the x64 package if $env:STORE_VERSION is newer and no submission is pending. Review the listing and submit for certification.
+
+          To regenerate the artifact, run **Microsoft Store** on main in **package** mode with the same published tag.
+          "@ >> $env:GITHUB_STEP_SUMMARY
 
   submission:
     needs: package
