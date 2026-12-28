@@ -170,6 +170,8 @@ With the repository variable `STORE_AUTO_SUBMIT` absent or set to `false`, publi
 
 ### What the manifest does and what is still open
 
+- **Visual C++ desktop runtime.** DuckDB imports `VCRUNTIME140_1.dll` before the workbench opens. The Store resolves [the desktop framework dependency](https://learn.microsoft.com/en-us/troubleshoot/developer/visualstudio/cpp/libraries/c-runtime-packages-desktop-bridge) for the x64 package. From 0.1.4 the workflow signs a disposable copy, registers it with the Microsoft framework on a hosted Windows runner and checks the runtime actually loaded by the desktop. The unsigned Store upload stays untouched. The [GitHub installer may need the separate x64 runtime](guide/install.md#windows-reports-a-missing-visual-c-dll).
+
 - **Full trust.** Every entry point is `Windows.FullTrustApplication` and the package declares the restricted capability `runFullTrust`.
 - **Execution alias.** Only the workbench appears in Start. Its [app execution alias](https://learn.microsoft.com/en-us/windows/apps/desktop/modernize/desktop-to-uwp-extensions) targets `datastratum-mcp.exe` so assistant configurations can survive Store updates. Partner Center required a headless-app waiver for the old hidden entries and rejected a manifest with two alias extensions on the workbench. Test `Get-Command datastratum-mcp.exe` in a new PowerShell window. Check that an MCP client can start the companion with standard input and output attached. The [CLI ships in the package](../apps/cli/README.md#using-the-microsoft-store-package) without a global command.
 - **Four-part version.** See step 1 above.

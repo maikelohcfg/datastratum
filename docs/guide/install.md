@@ -24,6 +24,12 @@ Launch the workbench from **Start → DataStratum**. For terminal commands, use 
 
 Windows can keep new settings and history private to the package. Back up important work before uninstalling, since uninstalling can remove that data. If you switch between the Store and GitHub versions, check your saved connections and **Privacy** preferences again.
 
+### Windows reports a missing Visual C++ DLL
+
+If Windows reports that `VCRUNTIME140_1.dll`, `VCRUNTIME140.dll` or `MSVCP140.dll` is missing, keep DataStratum installed. For the Store edition, first check for updates in Microsoft Store. Store packages starting with 0.1.4 request the Microsoft desktop runtime during installation.
+
+If the error persists or you use the GitHub installer, run [Microsoft’s x64 Visual C++ Redistributable](https://aka.ms/vc14/vc_redist.x64.exe). Choose **Install** or **Repair**, restart Windows if prompted, then reopen DataStratum. On a managed PC, ask your administrator to install the x64 runtime. Avoid downloading individual DLL files.
+
 ## Open the app for the first time
 
 1. Start DataStratum. On builds that offer usage statistics, decide whether to share them, then choose **Continue**. Review [what is collected](../usage-statistics.md) or change your choice later in **Privacy**.
