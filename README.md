@@ -2,7 +2,7 @@
 
 DataStratum is a desktop app for working with databases: browse tables, run queries, edit rows and move data between engines. It runs on your own computer and connects directly to the databases you choose. Inserts, deletes, imports, migrations and transfers are shown for review before anything is written.
 
-[User guide](https://maikelohcfg.github.io/datastratum/) · [Choose an engine](docs/guide/README.md) · [Troubleshooting](docs/guide/troubleshooting.md)
+[User guide](https://maikelohcfg.github.io/datastratum/) · [YouTube tutorials](https://www.youtube.com/@DataStratum-desktop) · [Choose an engine](docs/guide/README.md) · [Troubleshooting](docs/guide/troubleshooting.md)
 
 > **Technical preview · 0.1.3**
 > [Download the preview](https://github.com/maikelohcfg/datastratum/releases/tag/v0.1.3) or [try the sample shop](#five-minute-start). Use sample or disposable data. Interfaces, workspace files and stored settings can still change. Read the [known limitations](#known-limitations) before connecting. GitHub downloads have no publisher signature.
@@ -81,7 +81,7 @@ Press **F1** or choose **Help** for steps about the current view, including whil
 
 ## Five-minute start
 
-The sample shop is a small temporary SQLite database with fictional customers and orders. You need no server and no SQL.
+The sample shop is a small temporary SQLite database with fictional customers and orders. You need no server and no SQL. [Follow along on YouTube](https://www.youtube.com/watch?v=itJjZT7QG1U) (5:00).
 
 1. Start DataStratum and choose **Try a sample database → View orders**.
 2. Choose **Filter rows**. In the first filter, pick **status**, leave the comparison at equals, enter `Shipped` and choose **Apply filter**. Orders 101 and 103 remain.

@@ -2,6 +2,8 @@
 
 DataStratum is a desktop database client. You can try it with the built-in sample shop, without a server, password or DataStratum account. For this technical preview, start with disposable data.
 
+[Install DataStratum on macOS, Windows or Linux](https://www.youtube.com/watch?v=f_M3proyiL8) (YouTube, 4:00)
+
 ## Choose a download
 
 Open [GitHub releases](https://github.com/maikelohcfg/datastratum/releases) and select the release you want. Expand **Assets**. Match the installer and its `.sha256` file to your operating system and processor. The source archives are for building the app yourself.

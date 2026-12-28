@@ -1,5 +1,7 @@
 # Valkey
 
+[Edit a field in a Valkey hash](https://www.youtube.com/watch?v=IidUHBK54aA) (YouTube, 5:00)
+
 ## Choose a logical database
 
 Open **Valkey** and set **Logical database**. The example uses DB 1. Leave it at zero if you need the default. A nonzero index needs permission to run `SELECT` on the server.

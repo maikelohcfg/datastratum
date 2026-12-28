@@ -6,6 +6,8 @@ This file records user-visible changes, newest first.
 
 ## Unreleased
 
+The guide links to [DataStratum on YouTube](https://www.youtube.com/@DataStratum-desktop). Open an engine page for a walkthrough or follow a short demo next to the task you are working on.
+
 In PostgreSQL Table Data, the relationship arrow stays clear of the cell menu, even after fitting a column. Selecting a row by checkbox keeps your place in the grid.
 
 On macOS, pressing **Tab** on an invalid MongoDB cell or Redis or Valkey hash value now focuses **Stage** and keeps the value available for correction. Closing the hash **Source** dialog returns focus to its button.

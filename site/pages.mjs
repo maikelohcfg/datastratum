@@ -41,3 +41,4 @@ export const sections = [
 ];
 export const repository = "https://github.com/maikelohcfg/datastratum";
 export const base = "/datastratum/";
+export const youtube = "https://www.youtube.com/@DataStratum-desktop";

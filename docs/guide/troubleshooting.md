@@ -2,6 +2,8 @@
 
 Keep the affected tab open. Check its target, environment and last confirmed result. If a change may have reached the database, **verify the current state before trying again**.
 
+[Diagnose connection, permission, TLS and SSH problems](https://www.youtube.com/watch?v=zY-e0K_i61g) (YouTube, 6:00)
+
 ## I cannot connect
 
 1. Open the profile. Check the engine, host, port, database and account. For MongoDB check the authentication database too. For Redis and Valkey check the logical database number.

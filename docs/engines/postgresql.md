@@ -1,5 +1,7 @@
 # PostgreSQL
 
+[Connect to PostgreSQL, edit a row and run SQL](https://www.youtube.com/watch?v=c3jXMLEpHAc) (YouTube, 7:00)
+
 ## Open a table
 
 1. Pick **PostgreSQL** on Home. Enter the server, initial database, user and environment. Check [the certificate and login](../guide/connections.md#use-a-saved-postgresql-profile), then **Save and connect**.

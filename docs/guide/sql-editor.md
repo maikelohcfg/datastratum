@@ -2,6 +2,8 @@
 
 Each SQL tab has its own database target. A new PostgreSQL draft opens its session when you run it. Check the target beside **Run on** before you run anything. SQLite and DuckDB editors are described in [local files](local-files.md).
 
+[Run SQL with shortcuts and parameters](https://www.youtube.com/watch?v=WpGERb9hsMo) (YouTube, 6:00)
+
 ## Use the SQL workspace
 
 <picture>
@@ -84,6 +86,8 @@ Values live in the editor session’s memory. Closing the tab or replacing the c
 
 ### Inspect a PostgreSQL estimated plan
 
+[Read a PostgreSQL query plan](https://www.youtube.com/watch?v=R1BbKF1xSC4) (YouTube, 6:00)
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../images/estimate-dark.png">
   <img src="../images/estimate-light.png" width="1280" alt="Estimated PostgreSQL plan tree with a limit, nested loop and index scan.">
@@ -112,6 +116,8 @@ Identifiers such as table and column names can appear in a saved template. Comme
 
 ### Keep and recover private SQL drafts
 
+[Recover a SQL draft and export the results](https://www.youtube.com/watch?v=SbCW7GT8-LA) (YouTube, 5:59)
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../images/drafts-dark.png">
   <img src="../images/drafts-light.png" width="1280" alt="Private drafts showing the stored SQL for Orders.sql beside the draft list.">
@@ -125,6 +131,8 @@ Choose **Tools → Private drafts** to find saved SQL for this PostgreSQL connec
 4. **Remove…** deletes the selected device copy. An open tab keeps its current text in memory. After a profile change, **Earlier revisions** lets you read, copy or remove the SQL saved against the old settings. Editors opened through the environment launcher are temporary.
 
 ## Build a PostgreSQL query
+
+[Build a PostgreSQL join visually](https://www.youtube.com/watch?v=bhNsvn2L8Ts) (YouTube, 5:00)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../images/query-builder-dark.png">

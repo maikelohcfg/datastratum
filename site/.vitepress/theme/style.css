@@ -53,7 +53,7 @@
 .guide-actions a { padding: 10px 16px; border-radius: 7px; font-size: 15px; font-weight: 600; background: var(--vp-c-bg-soft); }
 .guide-actions a:first-child { background: var(--vp-c-brand-3); color: white; }
 .guide-actions span { margin-left: 4px; }
-.guide-install { font-size: 14px; color: var(--vp-c-text-2); }
+.guide-install { display: flex; flex-wrap: wrap; gap: 8px 20px; font-size: 14px; }
 .guide-install a, .guide-end a, .engine-groups a { color: var(--vp-c-brand-1); font-weight: 560; }
 .guide-home a:hover, .guide-install a { text-decoration: underline; text-underline-offset: 4px; }
 .guide-home section { margin-top: 48px; }

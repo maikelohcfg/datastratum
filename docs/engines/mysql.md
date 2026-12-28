@@ -1,5 +1,7 @@
 # MySQL
 
+[Find, filter and edit MySQL rows](https://www.youtube.com/watch?v=9AVf9c3dIhg) (YouTube, 5:00)
+
 ## Check the server and find a table
 
 1. Choose **MySQL**, enter the host, port (normally 3306), user and optional initial database. Set [transport and credentials](../guide/connections.md#use-a-saved-mysql-or-mariadb-profile).

@@ -2,6 +2,8 @@
 
 Open a server through a saved connection profile, choose its encryption and login, and optionally route it through an SSH bastion. Local SQLite, DuckDB and Parquet files are described in [local files](local-files.md).
 
+[Create and test a connection](https://www.youtube.com/watch?v=NaEHpqfMA7w) (YouTube, 4:00)
+
 ## Work with several connections
 
 <picture>

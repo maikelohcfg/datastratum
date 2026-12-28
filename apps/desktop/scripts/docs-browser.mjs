@@ -5,7 +5,7 @@ import topics from "../src/help-topics.json" with { type: "json" };
 import { fileURLToPath } from "node:url";
 import { launchTestBrowser } from "./launch-test-browser.mjs";
 import { preview } from "vite";
-import { base, engines, sections } from "../../../site/pages.mjs";
+import { base, engines, sections, youtube } from "../../../site/pages.mjs";
 
 const server = await preview({
   base, configFile: false, logLevel: "silent", appType: "mpa",
@@ -100,6 +100,10 @@ try {
   const desktop = await open(1440, 960);
   await desktop.goto(root);
   assert.equal(await desktop.locator(".engine-groups a").count(), engines.length);
+  const channel = desktop.getByRole("link", { name: "Watch tutorials on YouTube" });
+  assert.equal(await channel.getAttribute("href"), youtube);
+  assert.equal(await channel.getAttribute("target"), "_blank");
+  assert.equal(await desktop.locator(".VPNavBar .VPSocialLink[aria-label='DataStratum on YouTube']:visible").getAttribute("href"), youtube);
   await size(desktop, "home", true);
   const firstSteps = desktop.getByRole("button", { name: "First steps", exact: true });
   assert.equal(await firstSteps.locator("button, [role=button]").count(), 0);
@@ -114,6 +118,8 @@ try {
   await desktop.locator("#edit-a-redis-or-valkey-string").waitFor();
   assert.ok(desktop.url().endsWith("documents-and-keys.html#edit-a-redis-or-valkey-string"));
   await desktop.locator("#edit-a-redis-or-valkey-string").scrollIntoViewIfNeeded();
+  const demo = desktop.getByRole("link", { name: "Edit a Redis string in the key list" });
+  assert.match(await demo.getAttribute("href"), /^https:\/\/www\.youtube\.com\/shorts\/[\w-]{11}$/);
   await size(desktop, "redis", true);
   const links = desktop.locator(".VPDocAsideOutline .outline-link");
   assert.ok(await links.count() > 0);
@@ -176,6 +182,10 @@ try {
       const response = await page.goto(root + path);
       assert.equal(response.status(), 200, path);
       await page.locator(".vp-doc h1").first().waitFor();
+      if (path.startsWith("engines/")) {
+        const tutorial = page.locator('.vp-doc a[href^="https://www.youtube.com/watch?v="]');
+        assert.equal(await tutorial.count(), 1, path + " needs a video walkthrough");
+      }
       await checkThumbnails(page, mode);
       await size(page, path.replace("/", "-") + "-" + width, path === "engines/mongodb.html");
     }

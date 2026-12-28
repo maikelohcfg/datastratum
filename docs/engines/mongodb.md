@@ -1,5 +1,7 @@
 # MongoDB
 
+[Find fields and edit MongoDB documents](https://www.youtube.com/watch?v=vugNSU9ItAs) (YouTube, 7:59)
+
 ## Find a field in a wide collection
 
 1. Choose **MongoDB** and check [which database authenticates the user](../guide/connections.md#use-a-saved-mongodb-profile). Choose **Save and connect**, then open a collection. The first page loads when you select it.

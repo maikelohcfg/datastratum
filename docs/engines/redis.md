@@ -1,5 +1,7 @@
 # Redis
 
+[Find, edit, create and delete Redis keys](https://www.youtube.com/watch?v=Np6agQ8kZVY) (YouTube, 6:59)
+
 ## Find a key
 
 1. Choose **Redis**. Check [the ACL user and database number](../guide/connections.md#use-a-saved-redis-or-valkey-profile), then **Save and connect**. A fresh connection starts in DB 0 unless you choose another database.
