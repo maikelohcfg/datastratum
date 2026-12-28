@@ -1,0 +1,104 @@
+name: Validate DataStratum 0.1.3 Store candidate
+on:
+  push:
+    branches: [codex/verify-store-013]
+permissions:
+  contents: read
+jobs:
+  windows:
+    env:
+      IDENTITY_NAME: ${{ vars.MSIX_IDENTITY_NAME }}
+      PUBLISHER: ${{ vars.MSIX_PUBLISHER }}
+      PUBLISHER_DISPLAY_NAME: ${{ vars.MSIX_PUBLISHER_DISPLAY_NAME }}
+    runs-on: windows-2025
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.21.0
+          package-manager-cache: false
+      - name: Install pnpm
+        run: npm install --global pnpm@9.15.0 # zizmor: ignore[adhoc-packages] pinned; a hash needs corepack and packageManager
+      - name: Install locked frontend dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Fetch the published 0.1.3 installer
+        shell: pwsh
+        run: |
+          if (!$env:IDENTITY_NAME -or !$env:PUBLISHER -or !$env:PUBLISHER_DISPLAY_NAME) { throw "Missing Store metadata variables" }
+          Get-CimInstance Win32_OperatingSystem | Format-List Caption,Version,OSArchitecture
+          New-Item -Type Directory windows | Out-Null
+          $name = 'DataStratum_0.1.3_x64-setup.exe'
+          Invoke-WebRequest "https://github.com/maikelohcfg/datastratum/releases/download/v0.1.3/$name" -OutFile "windows/$name"
+      - name: Install the exact files the NSIS installer ships
+        shell: pwsh
+        run: |
+          $installer = @(Get-ChildItem windows -Filter *.exe)
+          if ($installer.Count -ne 1) { throw "Expected one installer, found $($installer.Count)" }
+          $expected = 'ac445f7df6ac728a5dd6d3e70dbed30471332336fbe935aa6bfaa26e96fc2baa'
+          $actual = (Get-FileHash -Algorithm SHA256 $installer[0].FullName).Hash.ToLowerInvariant()
+          if ($expected -ne $actual) { throw "Installer checksum mismatch" }
+          $destination = Join-Path $env:RUNNER_TEMP 'datastratum-nsis'
+          $install = Start-Process -FilePath $installer[0].FullName -ArgumentList '/S', "/D=$destination" -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw "Installer exited with $($install.ExitCode)" }
+          Get-ChildItem $destination | Format-Table Name, Length
+      - name: Generate the Store logos from the brand icon
+        shell: pwsh
+        run: pnpm tauri icon (Resolve-Path apps/desktop/src/brand/datastratum-icon.svg) --output (Join-Path $env:RUNNER_TEMP 'store-icons')
+      - name: Package the MSIX with makeappx
+        shell: pwsh
+        env:
+          VERSION: 0.1.3
+          STORE_VERSION: 1.1.3.0
+        run: |
+          New-Item -ItemType Directory store | Out-Null
+          python scripts/release/msix.py pack `
+            --installed (Join-Path $env:RUNNER_TEMP 'datastratum-nsis') `
+            --assets (Join-Path $env:RUNNER_TEMP 'store-icons') `
+            --version $env:VERSION --store-version $env:STORE_VERSION `
+            --identity-name $env:IDENTITY_NAME --publisher $env:PUBLISHER `
+            --publisher-display-name $env:PUBLISHER_DISPLAY_NAME `
+            --output "store/DataStratum_$($env:STORE_VERSION)_x64.msix"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Retain the Store package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: microsoft-store-msix
+          path: store/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Unpack with Windows SDK and match each shipped file to the installed release
+        id: unpack
+        shell: pwsh
+        run: |
+          $sdk = (Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin\10.*\x64\makeappx.exe' | Sort-Object FullName | Select-Object -Last 1).DirectoryName
+          "SDK=$sdk" >> $env:GITHUB_ENV
+          $dir = Join-Path $env:RUNNER_TEMP 'unpacked'
+          & "$sdk\makeappx.exe" unpack /p store/DataStratum_1.1.3.0_x64.msix /d $dir
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $src = Join-Path $env:RUNNER_TEMP 'datastratum-nsis'
+          Get-ChildItem -File -Recurse $src | Where-Object Name -ne uninstall.exe | ForEach-Object {
+            $path = [IO.Path]::GetRelativePath($src, $_.FullName)
+            if ((Get-FileHash $_.FullName).Hash -ne (Get-FileHash (Join-Path $dir $path)).Hash) { throw "Mismatch $path" }
+            Write-Host "Matched $path"
+          }
+      - name: Run WebView2 desktop from unpacked MSIX
+        shell: pwsh
+        run: pnpm desktop:smoke (Join-Path $env:RUNNER_TEMP 'unpacked' 'datastratum-desktop.exe')
+      - name: Verify CLI and closed desktop MCP from unpacked MSIX
+        if: ${{ !cancelled() && steps.unpack.outcome == 'success' }}
+        shell: pwsh
+        run: python scripts/release/installed_sidecars.py (Join-Path $env:RUNNER_TEMP 'unpacked')
+      - name: Exercise a separately test-signed copy on the disposable Windows runner
+        if: ${{ !cancelled() && steps.unpack.outcome == 'success' }}
+        shell: powershell
+        run: ./scripts/release/test-store-013.ps1
+      - name: Test PostgreSQL, workspace, export and file permissions with unpacked CLI
+        if: ${{ !cancelled() && steps.unpack.outcome == 'success' }}
+        shell: pwsh
+        timeout-minutes: 15
+        run: python scripts/release/windows_portability.py (Join-Path $env:RUNNER_TEMP 'unpacked')
