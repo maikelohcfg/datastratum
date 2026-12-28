@@ -1,10 +1,12 @@
 # Changelog
 
-> **DataStratum 0.1.x is a technical preview.** Download the [0.1.3 technical preview](https://github.com/maikelohcfg/datastratum/releases/tag/v0.1.3) or [build from source](README.md#build-the-technical-preview-locally). GitHub installers lack publisher signatures, macOS notarization and automatic updates. See the [test record](docs/verification/release-0.1.3.md) and [known limitations](README.md#known-limitations).
+> **DataStratum 0.1.x is a technical preview.** Download the [0.1.4 technical preview](https://github.com/maikelohcfg/datastratum/releases/tag/v0.1.4) or [build from source](README.md#build-the-technical-preview-locally). GitHub installers lack publisher signatures, macOS notarization and automatic updates. See the [test record](docs/verification/release-0.1.4.md) and [known limitations](README.md#known-limitations).
 
 This file records user-visible changes, newest first.
 
 ## Unreleased
+
+## 0.1.4 — 2026-12-28
 
 The Microsoft Store package now requests the Visual C++ desktop runtime so DataStratum can start on Windows PCs that lack `VCRUNTIME140_1.dll`. See the [Windows repair steps](docs/guide/install.md#windows-reports-a-missing-visual-c-dll) for earlier installations.
 
