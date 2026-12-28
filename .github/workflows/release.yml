@@ -474,6 +474,14 @@ jobs:
           PUBLISHER: ${{ vars.MSIX_PUBLISHER }}
           PUBLISHER_DISPLAY_NAME: ${{ vars.MSIX_PUBLISHER_DISPLAY_NAME }}
         run: ./scripts/release/package-store.ps1
+      - name: Verify installed desktop startup and Visual C++ runtime resolution
+        shell: powershell
+        env:
+          STORE_VERSION: ${{ needs.prepare.outputs.store_version }}
+          IDENTITY_NAME: ${{ vars.MSIX_IDENTITY_NAME }}
+          PUBLISHER: ${{ vars.MSIX_PUBLISHER }}
+          PACKAGE_DIGEST: ${{ steps.pack.outputs.digest }}
+        run: ./scripts/release/test-store-runtime.ps1
       - name: Retain the Store package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

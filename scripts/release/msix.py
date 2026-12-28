@@ -26,6 +26,8 @@ Decisions encoded in the manifest:
   Separate hidden apps require a headless-app waiver in Partner Center.
 - Keep standard MSIX virtualization. New AppData files may be private to
   the package and removed on uninstall. Do not request an exemption.
+- DuckDB loads the desktop Visual C++ runtime before the workbench starts.
+  Ask the Store for the x64 desktop framework, including VCRUNTIME140_1.dll.
 - WebView2 is not declared. Windows 11 includes the Evergreen runtime and
   most Windows 10 devices have it; the Store listing must say it is needed.
 """
@@ -73,6 +75,7 @@ NSIS_ONLY = {"uninstall.exe"}
 ASSETS = ["StoreLogo.png", "Square44x44Logo.png", "Square150x150Logo.png"]
 MIN_VERSION = "10.0.19041.0"  # Windows 10 2004
 MAX_VERSION_TESTED = "10.0.26100.0"  # Windows 11 24H2, the SDK on the windows-2025 runner
+VCLIBS_PUBLISHER = "CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US"
 DESCRIPTION = "Local-first database workbench"
 
 
@@ -123,6 +126,8 @@ def manifest(version, name, publisher, display):
             "  <Dependencies>",
             f'    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="{MIN_VERSION}" '
             f'MaxVersionTested="{MAX_VERSION_TESTED}" />',
+            '    <PackageDependency Name="Microsoft.VCLibs.140.00.UWPDesktop" '
+            f'MinVersion="14.0.33728.0" Publisher={quoteattr(VCLIBS_PUBLISHER)} />',
             "  </Dependencies>",
             "  <Resources>",
             '    <Resource Language="en-us" />',

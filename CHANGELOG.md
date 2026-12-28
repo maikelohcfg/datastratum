@@ -6,6 +6,8 @@ This file records user-visible changes, newest first.
 
 ## Unreleased
 
+The Microsoft Store package now requests the Visual C++ desktop runtime so DataStratum can start on Windows PCs that lack `VCRUNTIME140_1.dll`. See the [Windows repair steps](docs/guide/install.md#windows-reports-a-missing-visual-c-dll) for earlier installations.
+
 Microsoft Store packages now use standard Windows file virtualization. New settings and history can be private to the package and may be removed on uninstall.
 
 The guide links to [DataStratum on YouTube](https://www.youtube.com/@DataStratum-desktop). Open an engine page for a walkthrough or follow a short demo next to the task you are working on.

@@ -390,6 +390,13 @@ import sys
 import xml.etree.ElementTree as ET
 
 root = ET.parse(sys.argv[1])
+assert root.find("./{*}Identity").get("ProcessorArchitecture") == "x64"
+runtime, = root.findall("./{*}Dependencies/{*}PackageDependency")
+assert runtime.attrib == {
+    "Name": "Microsoft.VCLibs.140.00.UWPDesktop",
+    "MinVersion": "14.0.33728.0",
+    "Publisher": "CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US",
+}
 capabilities, = root.findall("./{*}Capabilities")
 assert [c.get("Name") for c in capabilities] == ["runFullTrust"]
 assert root.find(".//{*}FileSystemWriteVirtualization") is None
