@@ -6,6 +6,8 @@ This file records user-visible changes, newest first.
 
 ## Unreleased
 
+Microsoft Store packages now use standard Windows file virtualization. New settings and history can be private to the package and may be removed on uninstall.
+
 The guide links to [DataStratum on YouTube](https://www.youtube.com/@DataStratum-desktop). Open an engine page for a walkthrough or follow a short demo next to the task you are working on.
 
 In PostgreSQL Table Data, the relationship arrow stays clear of the cell menu, even after fitting a column. Selecting a row by checkbox keeps your place in the grid.

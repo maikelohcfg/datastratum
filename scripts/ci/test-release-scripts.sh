@@ -381,7 +381,8 @@ for bad in 0.1.0.0 1.1.0.1 1.1.0 65536.0.0.0 01.1.0.0 '1.1.0.0;id' ''; do refuse
 msix manifest --store-version 1.1.0.0 --identity-name Example.DataStratum --publisher "$publisher" \
   --publisher-display-name 'A & B <"c">' --output "$sandbox/AppxManifest.xml"
 grep -Fq '<PublisherDisplayName>A &amp; B &lt;"c"&gt;</PublisherDisplayName>' "$sandbox/AppxManifest.xml" || fail "display name not escaped"
-grep -Fq 'desktop6:FileSystemWriteVirtualization>disabled' "$sandbox/AppxManifest.xml" || fail "virtualization not disabled"
+refuse msix manifest --store-version 1.1.0.0 --identity-name Example --publisher "$publisher" \
+  --publisher-display-name Example --virtualization disabled --output "$sandbox/m.xml"
 # Partner Center rejects hidden applications without a headless-app waiver.
 # Keep one visible application and a stable alias for the MCP companion.
 "$python" - "$sandbox/AppxManifest.xml" <<'PY'
@@ -389,6 +390,10 @@ import sys
 import xml.etree.ElementTree as ET
 
 root = ET.parse(sys.argv[1])
+capabilities, = root.findall("./{*}Capabilities")
+assert [c.get("Name") for c in capabilities] == ["runFullTrust"]
+assert root.find(".//{*}FileSystemWriteVirtualization") is None
+assert root.find(".//{*}RegistryWriteVirtualization") is None
 app, = root.findall("./{*}Applications/{*}Application")
 assert app.get("Id") == "DataStratum" and app.get("Executable") == "datastratum-desktop.exe"
 visual, = app.findall("{*}VisualElements")
@@ -417,10 +422,20 @@ cat > "$sandbox/makeappx" <<'SH'
 [ "$1" = pack ] && [ "$2" = /d ] && [ "$4" = /p ] || exit 2
 ls -R "$3" > "$3/../layout.txt"
 cp "$3/../layout.txt" "$(dirname "$5")/layout.txt"
-echo package > "$5"
+"$PYTHON" - "$3/AppxManifest.xml" "$5" <<'PY'
+from pathlib import Path
+import sys
+from zipfile import ZipFile
+
+with ZipFile(sys.argv[2], "w") as package:
+    manifest = Path(sys.argv[1]).read_bytes()
+    if Path(sys.argv[2]).name == "altered.msix":
+        manifest = manifest.replace(b"runFullTrust", b"unvirtualizedResources")
+    package.writestr("AppxManifest.xml", manifest)
+PY
 SH
 chmod +x "$sandbox/makeappx"
-pack() { msix pack --installed "$installed" --assets "$sandbox/assets" --version 1.1.0 --store-version 1.1.0.0 \
+pack() { PYTHON="$python" msix pack --installed "$installed" --assets "$sandbox/assets" --version 1.1.0 --store-version 1.1.0.0 \
   --identity-name Example.DataStratum --publisher "$publisher" --publisher-display-name Example \
   --makeappx "$sandbox/makeappx" "$@"; }
 mkdir "$sandbox/store"
@@ -430,6 +445,9 @@ test -f "$sandbox/store/DataStratum.msix.sha256" || fail "missing MSIX checksum"
 grep -q AppxManifest.xml "$sandbox/store/layout.txt" || fail "missing manifest"
 grep -q Square150x150Logo.png "$sandbox/store/layout.txt" || fail "missing logo"
 refuse pack --output "$sandbox/store/DataStratum.msix"
+refuse pack --virtualization disabled --output "$sandbox/store/disabled.msix"
+refuse pack --output "$sandbox/store/altered.msix"
+test ! -e "$sandbox/store/altered.msix.sha256" || fail "checksum published for changed manifest"
 touch "$installed/injected.dll"
 refuse pack --output "$sandbox/store/second.msix"
 rm "$installed/injected.dll" "$installed/duckdb.dll"

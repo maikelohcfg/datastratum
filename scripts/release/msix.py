@@ -24,13 +24,8 @@ Decisions encoded in the manifest:
   Assistant configurations need its stable path across Store updates. The
   CLI ships alongside the desktop and can be invoked by its package path.
   Separate hidden apps require a headless-app waiver in Partner Center.
-- File-system write virtualization is disabled by default. The desktop and
-  the CLI share %LOCALAPPDATA%\\org.datastratum.desktop. A packaged app would
-  otherwise write new files there into a private per-package copy that other
-  processes cannot see and that Windows deletes on uninstall. Disabling it
-  needs the restricted `unvirtualizedResources` capability (Windows 10 1903
-  or later), which the Store also reviews. `--virtualization default` keeps
-  the Windows behaviour instead.
+- Keep standard MSIX virtualization. New AppData files may be private to
+  the package and removed on uninstall. Do not request an exemption.
 - WebView2 is not declared. Windows 11 includes the Evergreen runtime and
   most Windows 10 devices have it; the Store listing must say it is needed.
 """
@@ -44,6 +39,7 @@ import subprocess
 import sys
 import tempfile
 from xml.sax.saxutils import escape, quoteattr
+from zipfile import BadZipFile, ZipFile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from version import VersionError, parse as parse_version  # noqa: E402
@@ -102,13 +98,9 @@ def identity(name, publisher, display):
         raise PackageError("The publisher display name must be 1 to 256 characters without control characters.")
 
 
-def manifest(version, name, publisher, display, virtualization="disabled"):
+def manifest(version, name, publisher, display):
     store_version(version)
     identity(name, publisher, display)
-    if virtualization not in {"disabled", "default"}:
-        raise PackageError("Virtualization must be disabled or default")
-    unvirtualized = virtualization == "disabled"
-    namespaces = ["uap", "uap3", "desktop", "rescap"] + (["desktop6"] if unvirtualized else [])
     return "\n".join(
         [
             '<?xml version="1.0" encoding="utf-8"?>',
@@ -118,9 +110,8 @@ def manifest(version, name, publisher, display, virtualization="disabled"):
             '  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"',
             '  xmlns:uap3="http://schemas.microsoft.com/appx/manifest/uap/windows10/3"',
             '  xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"',
-            *(['  xmlns:desktop6="http://schemas.microsoft.com/appx/manifest/desktop/windows10/6"'] if unvirtualized else []),
             '  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"',
-            f'  IgnorableNamespaces="{" ".join(namespaces)}">',
+            '  IgnorableNamespaces="uap uap3 desktop rescap">',
             f"  <Identity Name={quoteattr(name)} Publisher={quoteattr(publisher)} Version={quoteattr(version)} "
             'ProcessorArchitecture="x64" />',
             "  <Properties>",
@@ -128,8 +119,6 @@ def manifest(version, name, publisher, display, virtualization="disabled"):
             f"    <PublisherDisplayName>{escape(display)}</PublisherDisplayName>",
             "    <Logo>Assets\\StoreLogo.png</Logo>",
             f"    <Description>{DESCRIPTION}</Description>",
-            *(["    <desktop6:FileSystemWriteVirtualization>disabled</desktop6:FileSystemWriteVirtualization>"]
-              if unvirtualized else []),
             "  </Properties>",
             "  <Dependencies>",
             f'    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="{MIN_VERSION}" '
@@ -155,7 +144,6 @@ def manifest(version, name, publisher, display, virtualization="disabled"):
             "  </Applications>",
             "  <Capabilities>",
             '    <rescap:Capability Name="runFullTrust" />',
-            *(['    <rescap:Capability Name="unvirtualizedResources" />'] if unvirtualized else []),
             "  </Capabilities>",
             "</Package>",
             "",
@@ -207,8 +195,7 @@ def find_makeappx():
 
 def pack(args):
     parse_version(args.version)
-    text = manifest(args.store_version, args.identity_name, args.publisher, args.publisher_display_name,
-                    args.virtualization)
+    text = manifest(args.store_version, args.identity_name, args.publisher, args.publisher_display_name)
     if args.output.exists():
         raise PackageError(f"{args.output} already exists")
     makeappx = Path(args.makeappx) if args.makeappx else find_makeappx()
@@ -220,6 +207,10 @@ def pack(args):
         # makeappx validates the manifest against its schemas and checks the
         # files it references.
         subprocess.run([str(makeappx), "pack", "/d", str(layout), "/p", str(args.output), "/o"], check=True)
+    # Only publish a checksum and manifest for the package we actually staged.
+    with ZipFile(args.output) as package:
+        if package.namelist().count("AppxManifest.xml") != 1 or package.read("AppxManifest.xml") != text.encode("utf-8"):
+            raise PackageError("Packaged AppxManifest.xml does not match the generated manifest")
     with args.output.open("rb") as source:
         digest = hashlib.file_digest(source, "sha256").hexdigest()
     # Published next to the package: LF on every platform, like the other .sha256 files.
@@ -301,7 +292,8 @@ def main(argv=None):
         command.add_argument("--identity-name", required=True)
         command.add_argument("--publisher", required=True)
         command.add_argument("--publisher-display-name", required=True)
-        command.add_argument("--virtualization", choices=["disabled", "default"], default="disabled")
+        # Allow existing callers to request the Windows default explicitly.
+        command.add_argument("--virtualization", choices=["default"], help=argparse.SUPPRESS)
         command.add_argument("--output", type=Path, required=True)
 
     identity_options(commands.add_parser("manifest", help="write AppxManifest.xml only"))
@@ -320,15 +312,14 @@ def main(argv=None):
             print(store_version(args.value))
         elif args.command == "manifest":
             args.output.write_text(
-                manifest(args.store_version, args.identity_name, args.publisher, args.publisher_display_name,
-                         args.virtualization),
+                manifest(args.store_version, args.identity_name, args.publisher, args.publisher_display_name),
                 encoding="utf-8", newline="\n",
             )
         elif args.command == "pack":
             pack(args)
         else:
             validate(args.manifest, args.schemas)
-    except (PackageError, VersionError, OSError, subprocess.CalledProcessError) as error:
+    except (PackageError, VersionError, BadZipFile, OSError, subprocess.CalledProcessError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
     return 0
