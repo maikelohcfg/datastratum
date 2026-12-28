@@ -103,6 +103,8 @@ Restoring DataStratum's data from a backup can restore trust that you revoked af
 
 ### If it does not work
 
+- **Claude Desktop does not see DataStratum after setup on Windows.** The Store package can write a new configuration into a private copy of AppData. In **Tools → AI integrations → Connect assistant**, select **Claude Desktop** and use **Copy configuration**. In Claude Desktop, open **Settings → Developer → Edit Config**. In `claude_desktop_config.json`, merge the `datastratum` entry under `mcpServers`. Keep existing servers and other settings. Quit and reopen Claude Desktop and ask it to call `request_access`.
+
 - **No request appears.** Keep DataStratum open, check that the assistant enabled the DataStratum server, and ask it to call `request_access`. Starting a conversation never creates a request.
 - **No code window appears.** Choose **Review request** first. The window opens on the computer and in the desktop session where the assistant runs. On Linux it needs a graphical display.
 - **The code did not match.** Check that you are reading the window of the request you reviewed. A new code keeps the remaining wrong attempts.

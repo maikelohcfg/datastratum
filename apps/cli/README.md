@@ -10,7 +10,7 @@ After [installing DataStratum](../../docs/guide/install.md), open a terminal and
 
 - **macOS** — Run `/Applications/DataStratum.app/Contents/MacOS/datastratum --help` if you installed the app in Applications.
 - **Linux** — The system package installs `/usr/bin/datastratum`.
-- **Windows** — In PowerShell, open the installation folder and run `.\datastratum.exe --help`. For a [Microsoft Store installation](#using-the-microsoft-store-package), first look up the package path below.
+- **Windows** — In PowerShell, open the installation folder and run `.\datastratum.exe --help`. This works with the GitHub installer. See [Microsoft Store limitations](#using-the-microsoft-store-package) for the packaged app.
 
 Substitute that executable path for `datastratum` in the examples. Use `datastratum --version` to check your build and `datastratum query --help` to see the options for a specific command. For an offline first task, [inspect the example job](#run-a-workspace-job-once).
 
@@ -119,13 +119,8 @@ Each output line contains a page and its activity receipt. A find returns each o
 
 ## Using the Microsoft Store package
 
-The Store build reserves its terminal alias for the MCP companion. To find the command-line client, open PowerShell and look up the installed package. Run the lookup again after a Store update because the install folder changes.
+For terminal work on Windows, use the x64 installer on [GitHub Releases](https://github.com/maikelohcfg/datastratum/releases). Open PowerShell in its installation folder and run `.\datastratum.exe --version`.
 
-```powershell
-$package = Get-AppxPackage -Name 'MaikelOrtegaHernndez.DataStratum'
-if (!$package) { throw 'Install DataStratum from Microsoft Store first.' }
-$cli = Join-Path $package.InstallLocation 'datastratum.exe'
-& $cli --help
-```
+The Store package reserves its execution alias for `datastratum-mcp.exe`, the companion used by MCP clients. Windows denied direct launch of `datastratum.exe` from the package directory in our [Windows Server 2025 test](../../docs/verification/release-0.1.3.md#microsoft-store-package). Leave the permissions on `WindowsApps` unchanged.
 
-Use `& $cli` in place of `datastratum` in the examples above. This path still needs a test on a Store installation.
+A separate installation may have different profiles and history. Check the active connection and database before running a saved job.

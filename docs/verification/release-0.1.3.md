@@ -37,7 +37,16 @@ All data came from project fixtures. Database and desktop state was temporary. T
 - Both read-only Mac images passed bundle and ad hoc signature checks. We opened the installed workbench, exercised workspace and profile controls and checked the bundled command-line tools. We also exercised the PostgreSQL utilities.
 - The Linux packages ran desktop, CLI and MCP checks. Upgrading the Ubuntu installation from 0.1.2 preserved a private SQL draft, workspace trust and mapping, and a device credential that the upgraded app used to reconnect.
 - On Apple silicon, first launch and relaunch took 2,290 and 968 ms. The corresponding memory samples were 242,393,088 and 233,652,224 attributed bytes. Under Rosetta they were 5,645 and 1,230 ms with 212,815,872 and 211,978,240 attributed bytes. These single launch samples do not measure steady-state memory.
-- For Windows we inspected the download for the x64 desktop, CLI, MCP companion, DuckDB and notices. The separate Windows Server 2025 CI job built and exercised its own package. We did not install the GitHub download on a Windows desktop.
+- For Windows we inspected the download for the x64 desktop, CLI, MCP companion, DuckDB and notices. The separate Windows Server 2025 CI job built and exercised its own package. The later Store checks below used the published GitHub installer on Windows Server.
+
+### Microsoft Store package
+
+On December 28, 2026 we resubmitted DataStratum 0.1.3 as Store version `1.1.3.0` for Windows x64. The package uses standard MSIX virtualization and declares only `runFullTrust`. It replaces the rejected `1.1.1.0` package. Submission does not establish certification or availability.
+
+- The [Windows packaging run](https://github.com/maikelohcfg/datastratum/actions/runs/52329307994) verified and installed the published NSIS file above. The Windows SDK packed and unpacked the unsigned MSIX with SHA-256 `b283f758ab36e2980b979708993384dec4be8ce82a180492c2701bbc82f7a94b`. All 11 installed program and notice files matched. A second check on macOS arm64 verified the manifest, three icons, every block in the 15 block-map entries and the original installer payload.
+- On Windows Server 2025 x64, the unpacked desktop reached WebView2 readiness. CLI, closed-desktop MCP, disposable PostgreSQL, file permission and export checks passed. The run then reported a failure because Windows denied a direct external launch of the installed CLI. PowerShell reproduced the denial. Use the [GitHub installer for CLI work](../../apps/cli/README.md#using-the-microsoft-store-package).
+- The [installed-package check](https://github.com/maikelohcfg/datastratum/actions/runs/52330335399) verified the same MSIX hash and signed a **test copy** on a disposable runner. Both launches through the registered application ID returned the expected readiness code 42. The MCP alias answered over standard input and output and refused a protected tool with the desktop closed. The CLI reported 0.1.3 and inspected the example job inside the package context.
+- New synthetic files created in the package context under local workbench data and roaming Claude data appeared only in package storage. This was a file visibility check. A clean Windows 11 Store installation, upgrades, credential prompts, profile and history continuity, live assistant pairing and changes to existing assistant files still need testing.
 
 ### Fixture journeys
 

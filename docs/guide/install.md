@@ -18,6 +18,12 @@ Open [GitHub releases](https://github.com/maikelohcfg/datastratum/releases) and 
 
 Before opening an installer, [check the checksum and build attestation](../release-setup.md#what-users-see). Review the signing notes for that release. If the file differs or you cannot establish its origin, stop. For a managed computer, follow your organization's installation policy.
 
+## Microsoft Store package on Windows
+
+Launch the workbench from **Start → DataStratum**. For terminal commands, use the [GitHub installer and CLI instructions](../../apps/cli/README.md#using-the-microsoft-store-package). The Store package provides an alias for the MCP companion only.
+
+Windows can keep new settings and history private to the package. Back up important work before uninstalling, since uninstalling can remove that data. If you switch between the Store and GitHub versions, check your saved connections and **Privacy** preferences again.
+
 ## Open the app for the first time
 
 1. Start DataStratum. On builds that offer usage statistics, decide whether to share them, then choose **Continue**. Review [what is collected](../usage-statistics.md) or change your choice later in **Privacy**.
