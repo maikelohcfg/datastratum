@@ -1,6 +1,6 @@
 # Releasing DataStratum
 
-A release is a draft that a maintainer starts by hand on GitHub, reviews and publishes. Nothing is published automatically. The one-time repository setup, every variable and secret, signing and the Microsoft Store are in [docs/release-setup.md](docs/release-setup.md). The decision record is [ADR-017](docs/adr/0017-local-release.md).
+A release is a draft that a maintainer starts by hand on GitHub, reviews and publishes. Publishing the GitHub release starts the user guide deployment and, for eligible versions, a Microsoft Store submission. The one-time repository setup, every variable and secret, signing and the Microsoft Store are in [docs/release-setup.md](docs/release-setup.md). The decision record is [ADR-017](docs/adr/0017-local-release.md).
 
 Every installer contains the desktop application, the `datastratum` CLI, the `datastratum-mcp` companion, the DuckDB runtime and the licence files `LICENSE`, `NOTICE`, `THIRD-PARTY-RUST.txt`, `DuckDB-NOTICES.txt`, `third-party-licenses.md`, `monaco-third-party-notices.txt` and `sql-format-worker-licenses.txt`.
 
@@ -27,7 +27,7 @@ Every installer contains the desktop application, the `datastratum` CLI, the `da
 
 ## 2. Start the release
 
-On GitHub, open **Actions › Release draft › Run workflow**, keep the branch at `main`, enter the version (for example `0.1.0`) and, only for a Store submission, a Store version (see [the Store section](docs/release-setup.md#microsoft-store)). If the `release` environment requires a reviewer, approve the waiting jobs: the builds, then the attestation and the draft.
+On GitHub, open **Actions › Release draft › Run workflow**, keep the branch at `main`, enter the version (for example `0.1.0`) and leave the Store version blank unless you want a [packaging rehearsal](docs/release-setup.md#microsoft-store). If the `release` environment requires a reviewer, approve the waiting jobs: the builds, then the attestation and the draft.
 
 The [release workflow](.github/workflows/release.yml):
 
@@ -61,7 +61,9 @@ After publishing a release or prerelease, check the [User guide workflow](https:
 
 ## 4. Microsoft Store
 
-When a Store version is given and the Store variables exist, the run produces the `microsoft-store-msix` artifact. Submit the unsigned MSIX through Partner Center. Microsoft signs Store downloads. Keep the unsigned MSIX off the GitHub release. See [submission steps](docs/release-setup.md#microsoft-store) and [0.1.1 verification](docs/verification/release-0.1.1.md).
+Publishing a numeric tag such as `v0.1.4` starts [Microsoft Store](https://github.com/maikelohcfg/datastratum/actions/workflows/store.yml). Check both the publication run and the run it dispatches on `main`. The latter verifies the public Windows installer, repackages and tests it on Windows, then submits it to Microsoft for certification. A successful commit can still fail certification. Check the reported submission ID in Partner Center.
+
+The workflow includes numeric 0.x releases marked as previews. It skips drafts, labelled tags and GitHub prereleases from 1.0 onward. Keep the unsigned MSIX off GitHub Releases. See [Store setup and recovery](docs/release-setup.md#microsoft-store) before retrying any failed submission.
 
 ## 5. A local candidate
 
