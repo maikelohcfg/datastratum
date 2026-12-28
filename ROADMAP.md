@@ -1,6 +1,6 @@
 # Roadmap
 
-DataStratum is in technical preview. The current release is the [0.1.3 preview](https://github.com/maikelohcfg/datastratum/releases/tag/v0.1.3). Use sample or disposable data. Interfaces, workspace files and stored settings can still change. The [release test record](docs/verification/release-0.1.3.md) distinguishes downloaded installers from other builds. The [verification guide](docs/verification/README.md) lists the engines and versions exercised.
+DataStratum is in technical preview. The current release is the [0.1.4 preview](https://github.com/maikelohcfg/datastratum/releases/tag/v0.1.4). Use sample or disposable data. Interfaces, workspace files and stored settings can still change. The [release test record](docs/verification/release-0.1.4.md) distinguishes downloaded installers from other builds. The [verification guide](docs/verification/README.md) lists the engines and versions exercised.
 
 ## Principles that do not change
 
@@ -29,7 +29,7 @@ Depth differs by engine. The [engine compatibility matrix](docs/verification/eng
 
 ## Next: first public preview (0.2)
 
-- Add publisher signatures and macOS notarization once the project has signing certificates. GitHub provides a checksum, an SPDX inventory and a build attestation for each 0.1.3 installer.
+- Add publisher signatures and macOS notarization once the project has signing certificates. GitHub provides a checksum, an SPDX inventory and a build attestation for each 0.1.4 installer.
 - Verify first launch and upgrades on clean Windows 11 x64, physical Intel Macs, Apple silicon Macs, Ubuntu and Fedora. Include the Store package, its credential dialog and MCP alias on Windows.
 - Qualify SQL Server 2022 and 2025 on supported x64 hosts, including the desktop.
 - Stream PostgreSQL imports instead of holding the reviewed file in memory.
