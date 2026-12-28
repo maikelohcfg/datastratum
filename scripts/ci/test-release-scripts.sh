@@ -298,7 +298,7 @@ from pathlib import Path
 root = Path(sys.argv[1])
 FILES = ["scripts/package-evidence.py", "scripts/prepare_duckdb.py", "scripts/check-postgres-tls.py",
          "scripts/release/notices.py", "scripts/release/installed_sidecars.py", "scripts/release/version.py",
-         "scripts/release/windows_portability.py", "scripts/release/msix.py"]
+         "scripts/release/windows_portability.py", "scripts/release/msix.py", "scripts/release/store_release.py"]
 ARCHIVES = {"tarfile", "zipfile", "webbrowser", "os"}
 COMPRESSED = {"gzip", "bz2", "lzma"}  # .open() is binary unless the mode has "t"
 TEMPORARY = {"NamedTemporaryFile", "TemporaryFile", "SpooledTemporaryFile"}
@@ -532,6 +532,7 @@ case "$*" in
   "api --paginate repos/"*/git/matching-refs/tags/*) printf '%s' "${GH_TAGS:-}" ;;
   "api --paginate repos/"*/releases" "*) printf '%s' "${GH_RELEASE_TAGS:-}" ;;
   "api --method DELETE "*) ;;
+  "workflow run store.yml "*) ;;
   "release create "*) [ "$GH_CREATE" = ok ] ;;
   *) echo "gh stand-in: unexpected call: $*" >&2; exit 2 ;;
 esac
@@ -546,6 +547,29 @@ step() {
   (cd "$dir" && env PATH="$sandbox/bin:$PATH" GITHUB_REPOSITORY=owner/name RUNNER_TEMP="$sandbox" "$@" \
     $shell "$sandbox/step.sh" < /dev/null > "$sandbox/step.out" 2>&1)
 }
+# A numeric 0.x release has the prerelease flag. Exercise the actual dispatch
+# command and ensure labelled builds cannot dispatch the privileged workflow.
+"$python" -X warn_default_encoding -W error::EncodingWarning "$root/scripts/ci/test-store-submission.py"
+for release in 'v0.1.4 true yes' 'v1.0.0 false yes' 'v1.0.0 true no' 'v0.1.4-rc.1 true no' 'main false no'; do
+  read -r tag preview dispatch <<< "$release"
+  : > "$GH_LOG"
+  step store.yml "Dispatch the published release on main" "$sandbox" TAG="$tag" PRERELEASE="$preview" AUTO_SUBMIT=true \
+    RELEASE_ID=71 GITHUB_SHA=abc123 || fail "Store release dispatch"
+  if [ "$dispatch" = yes ]; then
+    test "$(cat "$GH_LOG")" = "workflow run store.yml --repo owner/name --ref main -f tag=$tag -f mode=submit -f release_id=71 -f revision=abc123" ||
+      fail "misdirected Store dispatch for $tag"
+  else
+    test ! -s "$GH_LOG" || fail "unexpected Store dispatch for $tag"
+  fi
+done
+for toggle in '' false; do
+  : > "$GH_LOG"
+  step store.yml "Dispatch the published release on main" "$sandbox" TAG=v0.1.4 PRERELEASE=true AUTO_SUBMIT="$toggle" \
+    RELEASE_ID=71 GITHUB_SHA=abc123 GITHUB_STEP_SUMMARY="$sandbox/store-summary" GITHUB_SERVER_URL=https://github.com ||
+    fail "Store package fallback"
+  grep -q 'mode=package' "$GH_LOG" && grep -q 'Automatic submission is off' "$sandbox/store-summary" ||
+    fail "Store access must stay off until explicitly enabled"
+done
 # Both native.yml steps must keep pipefail, which only an explicit bash shell sets.
 for name in "Decide from the changed files" "Report the package builds"; do
   header=$("$python" "$root/scripts/ci/workflow-step.py" "$root/.github/workflows/native.yml" "$name" | head -1)

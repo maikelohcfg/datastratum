@@ -1,0 +1,170 @@
+name: Microsoft Store
+run-name: Microsoft Store · ${{ github.event.release.tag_name || inputs.tag }} · ${{ inputs.mode || 'published' }}
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published DataStratum tag, for example v0.1.3
+        required: true
+        type: string
+      mode:
+        description: Package only, check Microsoft access without writes, or submit for certification
+        type: choice
+        required: true
+        default: package
+        options: [package, check, submit]
+      release_id:
+        description: GitHub release ID supplied by the publication event
+        type: string
+      revision:
+        description: Git commit supplied by the publication event
+        type: string
+
+permissions: {}
+
+jobs:
+  # Release events run on a tag. Only dispatch here. No checkout, environment
+  # or Microsoft access on a tag. GitHub permits workflow_dispatch from GITHUB_TOKEN.
+  published:
+    if: github.event_name == 'release' && github.repository == 'maikelohcfg/datastratum' && !github.event.repository.private
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Dispatch the published release on main
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+          RELEASE_ID: ${{ github.event.release.id }}
+          PRERELEASE: ${{ github.event.release.prerelease }}
+          AUTO_SUBMIT: ${{ vars.STORE_AUTO_SUBMIT }}
+        run: |
+          if [[ ! "$TAG" =~ ^v(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,3})$ ]] ||
+             [[ "$PRERELEASE" == true && "$TAG" != v0.* ]]; then
+            echo "Skipping a labelled or non-production release."
+            exit 0
+          fi
+          mode=package
+          if [[ "$AUTO_SUBMIT" == true ]]; then
+            mode=submit
+          else
+            echo "::notice::Microsoft access is disabled. Only the Windows package will be prepared."
+            echo "Automatic submission is off. Look for **$TAG · package** in [Microsoft Store runs]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/workflows/store.yml)." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          gh workflow run store.yml --repo "$GITHUB_REPOSITORY" --ref main \
+            -f tag="$TAG" -f mode="$mode" -f release_id="$RELEASE_ID" -f revision="$GITHUB_SHA"
+
+  package:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'maikelohcfg/datastratum' && !github.event.repository.private
+    runs-on: windows-2025
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      attestations: read
+    outputs:
+      revision: ${{ steps.release.outputs.revision }}
+      release_id: ${{ steps.release.outputs.release_id }}
+      installer_digest: ${{ steps.release.outputs.installer_digest }}
+      digest: ${{ steps.pack.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the published Windows release and build provenance
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          RELEASE_ID: ${{ inputs.release_id }}
+          REVISION: ${{ inputs.revision }}
+        run: python scripts/release/store_release.py "$env:TAG" "--release-id=$env:RELEASE_ID" "--revision=$env:REVISION"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.21.0
+          package-manager-cache: false
+      - name: Install pnpm
+        run: npm install --global pnpm@9.15.0 # zizmor: ignore[adhoc-packages] pinned; a hash needs corepack and packageManager
+      - name: Install locked frontend dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Package and test the MSIX on Windows
+        id: pack
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+          STORE_VERSION: ${{ steps.release.outputs.store_version }}
+          IDENTITY_NAME: ${{ vars.MSIX_IDENTITY_NAME }}
+          PUBLISHER: ${{ vars.MSIX_PUBLISHER }}
+          PUBLISHER_DISPLAY_NAME: ${{ vars.MSIX_PUBLISHER_DISPLAY_NAME }}
+        run: ./scripts/release/package-store.ps1
+      - name: Retain the Store package
+        id: artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: microsoft-store-msix
+          path: store/
+          if-no-files-found: error
+          retention-days: 1
+      - name: Show manual submission instructions
+        if: inputs.mode == 'package'
+        shell: pwsh
+        env:
+          DOWNLOAD: ${{ steps.artifact.outputs.artifact-url }}
+          STORE_VERSION: ${{ steps.release.outputs.store_version }}
+          DIGEST: ${{ steps.pack.outputs.digest }}
+        run: |
+          @"
+          ### Package ready · No submission sent to Microsoft
+
+          [Download the tested MSIX and checksum]($env:DOWNLOAD) within one day. Extract the ZIP and verify the MSIX SHA-256.
+
+          $env:DIGEST
+
+          In [Partner Center](https://partner.microsoft.com/dashboard/apps-and-games/overview), open DataStratum (9P0C4X1LM21P). Only replace the x64 package if $env:STORE_VERSION is newer and no submission is pending. Review the listing and submit for certification.
+
+          To regenerate the artifact, run **Microsoft Store** on main in **package** mode with the same published tag.
+          "@ >> $env:GITHUB_STEP_SUMMARY
+
+  submission:
+    needs: package
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && (inputs.mode == 'check' || inputs.mode == 'submit')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    # Separate main-only environment. Grant no Azure identity to installers or tag code.
+    environment: microsoft-store
+    concurrency:
+      group: datastratum-store-submission
+      cancel-in-progress: false
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: microsoft-store-msix
+          path: store
+      - name: Verify MSIX and check or submit to Partner Center
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          MODE: ${{ inputs.mode }}
+          RELEASE_ID: ${{ needs.package.outputs.release_id }}
+          INSTALLER_DIGEST: ${{ needs.package.outputs.installer_digest }}
+          REVISION: ${{ needs.package.outputs.revision }}
+          PACKAGE_DIGEST: ${{ needs.package.outputs.digest }}
+          IDENTITY_NAME: ${{ vars.MSIX_IDENTITY_NAME }}
+          PUBLISHER: ${{ vars.MSIX_PUBLISHER }}
+          PUBLISHER_DISPLAY_NAME: ${{ vars.MSIX_PUBLISHER_DISPLAY_NAME }}
+          STORE_TENANT_ID: ${{ vars.STORE_TENANT_ID }}
+          STORE_CLIENT_ID: ${{ vars.STORE_CLIENT_ID }}
+        run: python3 scripts/release/store_submission.py

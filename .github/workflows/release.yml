@@ -14,7 +14,7 @@ on:
         required: true
         type: string
       store_version:
-        description: Optional Microsoft Store package version, for example 1.1.0.0. Leave empty to skip the MSIX.
+        description: Optional MSIX rehearsal version. Publishing automatically builds the Store package.
         required: false
         type: string
         default: ""
@@ -437,12 +437,9 @@ jobs:
           python3 scripts/release/assemble.py uploaded --release draft/release --tag "$TAG" <<< "$listing" ||
             discard "The draft's files differ from the verified release files."
 
-  # Untested. Repackages the Windows build as an MSIX for Microsoft Store
-  # submission. An unsigned MSIX cannot be installed directly and the Store
-  # signs it, so it is a workflow artifact, not a release asset. It does not
-  # block the draft.
+  # Optional draft rehearsal. Publication uses store.yml and the public installer.
   msix:
-    name: Package for the Microsoft Store (untested)
+    name: Rehearse Microsoft Store packaging
     needs: [prepare, build]
     if: needs.prepare.outputs.msix == 'true'
     environment: release
@@ -467,22 +464,8 @@ jobs:
         with:
           name: release-windows-x64
           path: windows
-      - name: Install the exact files the NSIS installer ships
-        shell: pwsh
-        run: |
-          $installer = @(Get-ChildItem windows -Filter *.exe)
-          if ($installer.Count -ne 1) { throw "Expected one installer, found $($installer.Count)" }
-          $expected = (Get-Content "$($installer[0].FullName).sha256").Split(' ')[0]
-          $actual = (Get-FileHash -Algorithm SHA256 $installer[0].FullName).Hash.ToLowerInvariant()
-          if ($expected -ne $actual) { throw "Installer checksum mismatch" }
-          $destination = Join-Path $env:RUNNER_TEMP 'datastratum-nsis'
-          $install = Start-Process -FilePath $installer[0].FullName -ArgumentList '/S', "/D=$destination" -Wait -PassThru
-          if ($install.ExitCode -ne 0) { throw "Installer exited with $($install.ExitCode)" }
-          Get-ChildItem $destination | Format-Table Name, Length
-      - name: Generate the Store logos from the brand icon
-        shell: pwsh
-        run: pnpm tauri icon (Resolve-Path apps/desktop/src/brand/datastratum-icon.svg) --output (Join-Path $env:RUNNER_TEMP 'store-icons')
-      - name: Package the MSIX with makeappx
+      - name: Package and test the MSIX on Windows
+        id: pack
         shell: pwsh
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
@@ -490,16 +473,7 @@ jobs:
           IDENTITY_NAME: ${{ vars.MSIX_IDENTITY_NAME }}
           PUBLISHER: ${{ vars.MSIX_PUBLISHER }}
           PUBLISHER_DISPLAY_NAME: ${{ vars.MSIX_PUBLISHER_DISPLAY_NAME }}
-        run: |
-          New-Item -ItemType Directory store | Out-Null
-          python scripts/release/msix.py pack `
-            --installed (Join-Path $env:RUNNER_TEMP 'datastratum-nsis') `
-            --assets (Join-Path $env:RUNNER_TEMP 'store-icons') `
-            --version $env:VERSION --store-version $env:STORE_VERSION `
-            --identity-name $env:IDENTITY_NAME --publisher $env:PUBLISHER `
-            --publisher-display-name $env:PUBLISHER_DISPLAY_NAME `
-            --output "store/DataStratum_$($env:STORE_VERSION)_x64.msix"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        run: ./scripts/release/package-store.ps1
       - name: Retain the Store package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
