@@ -1477,6 +1477,7 @@ version = "0.1.4"
 dependencies = [
  "cap-primitives",
  "caseless",
+ "dirs 7.0.0",
  "libc",
  "serde",
  "serde_yaml",

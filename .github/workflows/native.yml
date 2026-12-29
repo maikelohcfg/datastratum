@@ -429,7 +429,7 @@ jobs:
           # tests and the package identity test, whose Windows call answers "no
           # package" for this unpackaged test process.
           $failed = 0
-          cargo test --release --locked --no-fail-fast -p datastratum-profiles -p datastratum-plugin-host
+          cargo test --release --locked --no-fail-fast -p datastratum-workspace -p datastratum-profiles -p datastratum-plugin-host
           if ($LASTEXITCODE -ne 0) { $failed = 1 }
           cargo test --release --locked --no-fail-fast -p datastratum-duckdb import_decodes_the_reviewed_snapshot
           if ($LASTEXITCODE -ne 0) { $failed = 1 }

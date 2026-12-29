@@ -25,10 +25,26 @@ export function useScopedProfileApi() {
   return useMemo(() => scopedProfileApi(workspace), [workspace]);
 }
 
+// Only show known storage failures. IPC exceptions can contain private paths.
+function profileLoadMessage(reason: unknown) {
+  switch (reason) {
+    case "Could not open the private profile directory.":
+    case "local profile storage is unavailable":
+      return "Can’t access saved profiles. Check free space and access to your local app data.";
+    case "unsupported DataStratum profile database version":
+      return "This version can’t read your profiles. Check for a DataStratum update.";
+    case "stored connection profile is invalid":
+    case "this file is not a DataStratum profile database":
+      return "The saved profile data is invalid. Keep the original files for recovery.";
+    default:
+      return "Couldn’t load saved profiles.";
+  }
+}
+
 export function useProfileList(enabled = true) {
   const available = isTauri() && enabled;
   const [list, setList] = useState<ProfileSummary[]>([]);
-  const [failed, setFailed] = useState(false);
+  const [loadIssue, setLoadIssue] = useState("");
   const [after, setAfter] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const generation = useRef(0);
@@ -42,11 +58,11 @@ export function useProfileList(enabled = true) {
       if (result.length > 100 || (cursor !== null && result.some(value => value.id <= cursor))) throw new Error();
       setList(previous => cursor ? [...previous, ...result] : result);
       setAfter(result.length === 100 ? result[result.length - 1].id : null);
-      setFailed(false);
-    } catch {
+      setLoadIssue("");
+    } catch (reason) {
       if (generation.current === ticket) {
         if (!cursor) { setList([]); setAfter(null); }
-        setFailed(true);
+        setLoadIssue(profileLoadMessage(reason));
       }
     } finally {
       if (generation.current === ticket) setLoading(false);
@@ -55,7 +71,7 @@ export function useProfileList(enabled = true) {
   const reload = useCallback(() => fetchPage(null), [fetchPage]);
   const more = () => { if (after && !loading) void fetchPage(after); };
   useEffect(() => { void reload(); return () => { generation.current++; }; }, [reload]);
-  return { available, list, failed, reload, more, after, loading };
+  return { available, list, loadIssue, reload, more, after, loading };
 }
 
 export type ExplorerProfiles = ReturnType<typeof useProfileList> & { open: (id: string | null) => void };
@@ -105,10 +121,10 @@ export function NewConnection({ profiles }: { profiles: ExplorerProfiles }) {
 }
 
 export function SavedProfiles({ profiles, activeId }: { profiles: ExplorerProfiles; activeId?: string }) {
-  if (!profiles.available || (!profiles.list.length && !profiles.failed)) return null;
+  if (!profiles.available || (!profiles.list.length && !profiles.loadIssue)) return null;
   return <section className="saved-profiles" aria-label="Saved profiles">
     <h2 className="side-section">Saved profiles</h2>
-    {profiles.failed && <div className="tree-note" role="status">Couldn’t load saved profiles.{" "}
+    {profiles.loadIssue && <div className="tree-note" role="status">{profiles.loadIssue}{" "}
       <button className="text-action" disabled={profiles.loading} onClick={() => void profiles.reload()}>Reload profiles</button></div>}
     {profiles.list.map(({ fields, id }) => <DescribedChoice className="saved-profile" key={id}
       aria-label={`Open profile ${fields.name}`} title={`Open profile ${fields.name}`} onClick={() => profiles.open(id)}

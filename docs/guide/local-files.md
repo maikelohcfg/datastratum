@@ -15,6 +15,21 @@ To create an empty database, choose **Create new → Choose location…**, revie
 
 Expand the file in Explorer and choose **Connection details** to see the selected path, effective access, SQLite runtime, file size at open and local session ID. **Disconnect** closes the file. Opening it again starts with a new system selection. If the file moves or is replaced, return to its details and choose **Choose file again**.
 
+### Create your first SQLite table
+
+A new SQLite database contains no tables or views. For a ready-made example with customers and orders, choose **Home → Try a sample database**. The sample opens separately and leaves your file alone.
+
+To add a table to your own file, check **Connection details** for **Read and write** access. If necessary, disconnect and reopen the file with that option. Choose **New SQL editor** under the file in Explorer, enter the following example and choose **Run statement** once.
+
+```sql
+CREATE TABLE products (
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL
+);
+```
+
+After the statement succeeds, choose **Database catalog → Refresh catalog** and select `products`. SQLite uses SQL for table creation. The [visual table designer](./postgresql-schema.md#create-a-postgresql-table) is available for PostgreSQL.
+
 ## Browse a SQLite database catalog
 
 Choose a table or view on the connected Home screen or in Explorer to open its first page. Virtual tables point to the catalog. Search the loaded names on Home and press **Enter** when one result remains.

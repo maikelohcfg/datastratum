@@ -799,7 +799,9 @@ function SqliteObjectRows({ workspace, receipt, dispatch }: { workspace: string;
       return { name: object.name, catalogOnly:object.kind === "virtual", icon: object.kind === "view" ? "view" : "table", object: id, current: matchingObject(current, id), run,
         menu: objectMenu(workspace, id, run, dispatch, notice, object.kind === "table", object.kind !== "virtual", !receipt.sample) };
     })}/>
-    <PageStatus page={{ ...page, entries }} empty={key ? "No matching objects" : "No visible objects"}
+    <PageStatus page={{ ...page, entries }} empty={key ? "No matching objects" : receipt.access === "read_write"
+      ? "No tables or views. Use New SQL editor to run CREATE TABLE."
+      : "No tables or views. To create a table, reopen with Read and write."}
       partial={key ? "No matches in the loaded objects." : undefined} more={key ? "Search more objects" : "More objects"} auto={!key}/></>;
 }
 
@@ -911,7 +913,7 @@ export function Explorer({ sources, retained, profiles, connect, dispatch, close
   const activeProfiles = new Set(sources.flatMap(s => s.context.state === "connected" ? [s.context.target.connectionId] : []));
   // Only a live kept session on the same revision lets the server rejoin its old workspace.
   const rejoinable = new Set(retained.flatMap(row => row.target ? [row.target.connectionId + "@" + row.target.connectionRevision] : []));
-  const empty = !retained.length && !profiles.loading && !profiles.failed && !profiles.list.length && !sources.some(({ context }) =>
+  const empty = !retained.length && !profiles.loading && !profiles.loadIssue && !profiles.list.length && !sources.some(({ context }) =>
     context.state === "connected" || context.state === "sqlite" || context.state === "sqlite_closed"
     || context.state === "duckdb" || context.state === "duckdb_closed" || context.state === "analytics");
   const current = valid ? selection.workspace : null;
@@ -935,7 +937,7 @@ export function Explorer({ sources, retained, profiles, connect, dispatch, close
         onClick={() => { if (chosen) dispatch(chosen.workspace, { kind: "query", sessionId: chosen.sessionId }); }}><Icon name="code"/></button><button className="icon-button" id="new-connection" aria-label="New connection"
       title="New connection" disabled={atLimit} onClick={() => profiles.open(null)}><Icon name="plus"/></button></div></div>
     <h2 id="explorer-connections-heading" className="side-section">Connections</h2>
-    {profiles.failed && <p className="tree-note" role="status">Couldn’t load saved profiles. <button className="text-action" onClick={() => void profiles.reload()}>Reload profiles</button></p>}
+    {profiles.loadIssue && <p className="tree-note" role="status">{profiles.loadIssue} <button className="text-action" disabled={profiles.loading} onClick={() => void profiles.reload()}>Reload profiles</button></p>}
     <ul className="explorer-tree" aria-labelledby="explorer-connections-heading" onFocusCapture={rememberConnection}>
       {empty && !atLimit && <Action icon="plus" run={() => profiles.open(null)}>Create a connection</Action>}
       {sources.map(({ workspace, context, fileLabel }) => context.state === "connected"
