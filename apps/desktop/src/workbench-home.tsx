@@ -56,19 +56,19 @@ export function ProfilesHome({ profiles, create, setup, openWorkspace, sample, o
   actions?: (profile: ProfileSummary) => ExplorerMenuItem[];
   fallback?: ReactNode;
 }) {
-  const { list, loading, failed } = profiles;
+  const { list, loading, loadIssue } = profiles;
   const saved = list.length > 0;
   const [search, setSearch] = useState("");
   const searchable = list.length > 6 || !!profiles.after;
   const query = searchable ? search.trim().toLowerCase() : "";
   const matches = query ? list.filter(({ fields }) => [fields.name, engineLabels[profileEngine(fields)],
     environmentLabels[fields.environment]].some(text => text.toLowerCase().includes(query))) : list;
-  const first = !saved && !loading && !failed && setup;
+  const first = !saved && !loading && !loadIssue && setup;
   const sampleBusy = !!sample && (sample.opening || !!sample.disabled);
   return <section className="workbench-home" aria-label="Home">
     <div className="home-inner">
       {!first && <span className="home-symbol"><Icon name="workspace"/></span>}
-      <h2>{saved ? "Connect to a database" : loading || failed || !profiles.available ? "Local workspace" : "Set up your first connection"}</h2>
+      <h2>{saved ? "Connect to a database" : loading || loadIssue || !profiles.available ? "Local workspace" : "Set up your first connection"}</h2>
       {loading && !saved && <p role="status">Loading saved connections…</p>}
       {first ? <>
         <p>Choose a server type to enter its address, or open a local file.</p>
@@ -79,8 +79,8 @@ export function ProfilesHome({ profiles, create, setup, openWorkspace, sample, o
             {engineLabels[engine]}
           </button>)}
         </div>
-      </> : !saved && !loading && !failed && (fallback ?? <p>Add a database to browse its objects and work with its data.</p>)}
-      {failed && <p role="status">Couldn’t load saved connections. <button className="text-action" disabled={loading} onClick={() => void profiles.reload()}>Reload profiles</button></p>}
+      </> : !saved && !loading && !loadIssue && (fallback ?? <p>Add a database to browse its objects and work with its data.</p>)}
+      {loadIssue && <p role="status">{loadIssue} <button className="text-action" disabled={loading} onClick={() => void profiles.reload()}>Reload profiles</button></p>}
       {saved && searchable && <div className="home-search">
         <input type="search" aria-label="Find a saved connection" placeholder="Find by name, engine or environment…"
           value={search} maxLength={128} onChange={event => setSearch(event.target.value)}/>

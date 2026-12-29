@@ -68,6 +68,7 @@ impl Desktop {
                 sqlite_files::sqlite_file_forget,
                 sqlite_files::sqlite_file_admit,
                 sqlite_files::sqlite_file_disconnect,
+                crate::profile_commands::profiles_list,
                 sqlite_files::sqlite_sample_open,
                 crate::data_movement::data_movement_endpoints,
                 crate::data_movement::data_movement_objects,
@@ -141,7 +142,10 @@ fn native_sample_opens_only_for_its_workspace_and_supports_real_sqlite_tabs() {
         .unwrap_err()["kind"],
         "stale"
     );
+    let profiles = || invoke(window, "profiles_list", json!({"after":null})).unwrap();
+    assert_eq!(profiles(), json!([]));
     let opened = invoke(window, "sqlite_sample_open", request.clone()).unwrap();
+    assert_eq!(profiles(), json!([]));
     let receipt = &opened["receipt"];
     let session = &receipt["sessionId"];
     assert_eq!(opened["state"], "sqlite");

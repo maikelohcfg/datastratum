@@ -11,7 +11,7 @@ const titles: Record<SqliteFileError["kind"], string> = {
   uncertain: "Creation outcome unconfirmed", unavailable: "File operation unavailable", stale: "File selection expired", busy: "Session already open",
 };
 
-function nativeProblem(error: unknown): error is SqliteFileError {
+export function nativeProblem(error: unknown): error is SqliteFileError {
   return !!error && typeof error === "object" && "kind" in error && typeof error.kind === "string"
     && Object.hasOwn(titles, error.kind) && "message" in error && typeof error.message === "string";
 }
@@ -52,7 +52,8 @@ export const sqliteApi = {
     // A lost acknowledgement must never create another sample or adopt an unrelated file.
     const existing = matches(await read(workspace).catch(() => null));
     if (existing) return existing;
-    throw new Error("The sample could not be confirmed. Check Explorer before trying again.");
+    throw { kind: "uncertain", message: "The sample could not be confirmed. Check Explorer before trying again.",
+      code: null, symbol: null } satisfies SqliteFileError;
   },
   async pick(intent: FileIntent, workspace?: string | null) {
     const selected = await invoke<FileSelection | null>("sqlite_file_pick", { intent }, { workspace });

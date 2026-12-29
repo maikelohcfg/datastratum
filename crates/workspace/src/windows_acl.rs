@@ -1,4 +1,5 @@
 //! Validate local state locations and create private files on Windows.
+mod package;
 mod private_file;
 pub use private_file::{create_private_file, create_private_file_at};
 const PRIVATE: &str = "Choose a location with private access for the current account.";
@@ -58,17 +59,24 @@ fn token_user() -> Result<Vec<usize>> {
 }
 fn installer(sid: PSID) -> bool {
     // The Windows Modules Installer may own system ancestors of a user's private directory.
+    matches_sid(
+        sid,
+        "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464",
+    )
+}
+
+fn matches_sid(sid: PSID, text: &str) -> bool {
     let mut raw = null_mut();
     if unsafe { ConvertSidToStringSidW(sid, &mut raw) } == 0 {
         return false;
     }
     let _string = Local(raw.cast());
-    let text = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
     text.encode_utf16()
         .chain(Some(0))
         .enumerate()
         .all(|(i, c)| unsafe { *raw.add(i) == c })
 }
+
 fn trusted(sid: PSID, user: PSID) -> bool {
     !sid.is_null()
         && unsafe {
@@ -139,6 +147,11 @@ fn inspect(path: &Path, user: PSID, private: bool, private_children: bool) -> Re
             && !trusted(sid, user)
             && (private || !installer(sid))
         {
+            // Only on ancestors. Never confer ownership or relax private
+            // directory, file, or inherited SQLite sidecar checks.
+            if !private && package::matches_ancestor(path, u32::from(header.AceFlags), sid) {
+                continue;
+            }
             return Err(PRIVATE.into());
         }
     }

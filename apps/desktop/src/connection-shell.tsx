@@ -11,7 +11,7 @@ import { FileLabels, fileLabels } from "./file-labels";
 import { Icon } from "./icons";
 import { forgetWorkspace, invoke, keyFamily, setForegroundWorkspace, WorkspaceKey, type SessionContext } from "./native";
 import { engineLabels, environmentLabels, profileEndpoint, profileEngine, savedConnectionIssue, savedProfileApi, useProfileList, type ExplorerProfiles } from "./profiles";
-import { sqliteApi } from "./sqlite-file-native";
+import { fileProblem, nativeProblem, sqliteApi } from "./sqlite-file-native";
 import { nativeMessage } from "./sql-native";
 import { mysqlFamily } from "./mysql-profile";
 import { isSqlServer } from "./sqlserver-native";
@@ -308,7 +308,9 @@ export function ConnectionShell({ pane, single }: { pane: (props: PaneProps) => 
       chooseArea("Explorer");
       setNotice("");
     } catch (reason) {
-      setNotice(nativeMessage(reason, "Couldn’t open the temporary sample. Check local storage and try again."));
+      setNotice(nativeProblem(reason)
+        ? [reason.message, fileProblem(reason, false).code].filter(Boolean).join(" · ")
+        : nativeMessage(reason, "Couldn’t open the temporary sample. Check local storage and try again."));
     } finally {
       if (key) busy.current.delete(key);
       pendingProfiles.current.delete(null);

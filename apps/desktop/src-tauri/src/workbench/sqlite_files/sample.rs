@@ -104,19 +104,28 @@ fn install(
         use std::os::unix::fs::PermissionsExt;
         temporary.permissions(fs::Permissions::from_mode(0o700));
     }
+    let private_folder = || {
+        error(
+            Kind::Permission,
+            "The sample needs a private temporary folder. Check access to your temporary files.",
+        )
+    };
     let directory = temporary
         .tempdir_in(temporary_root)
-        .map_err(|_| unavailable())?;
+        .map_err(|cause| match cause.kind() {
+            io::ErrorKind::PermissionDenied => private_folder(),
+            _ => unavailable(),
+        })?;
     let folder = Folder::open(directory.path()).map_err(|_| unavailable())?;
     let mut storage = Storage {
         folder,
         identity: None,
         rollback: true,
     };
-    check_output_dir(storage.folder.path()).map_err(|_| unavailable())?;
+    check_output_dir(storage.folder.path()).map_err(|_| private_folder())?;
     #[cfg(windows)]
     datastratum_workspace::windows_acl::check_private_file_directory(storage.folder.path())
-        .map_err(|_| unavailable())?;
+        .map_err(|_| private_folder())?;
     let parent = storage
         .folder
         .clone_directory_handle()

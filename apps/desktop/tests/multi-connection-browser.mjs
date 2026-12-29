@@ -68,7 +68,10 @@ export function multiHost() {
     if (cmd === "sqlserver_launcher") return false;
     if (cmd === "workbench_window_start") return null;
     if (cmd === "workbench_window_open") return;
-    if (cmd === "profiles_list") return structuredClone([...saved.values()]);
+    if (cmd === "profiles_list") {
+      if (host.profileIssue) throw host.profileIssue;
+      return structuredClone([...saved.values()]);
+    }
     if (cmd === "profile_open" && saved.has(args.profileId)) {
       const { id, revision, fields, credentialAttached } = saved.get(args.profileId);
       return { draftId: "fixture-" + id, profileId: id, revision, fields, credentialAttached, vaultAvailable: true,
@@ -205,6 +208,7 @@ export function multiHost() {
       }
       case "sqlite_file_forget": grants.delete(args.selectionId); return;
       case "sqlite_sample_open": {
+        if (host.sampleIssue) throw host.sampleIssue;
         if (space.current.state !== "disconnected") throw { kind: "busy", message: "Workspace occupied" };
         space.current = { state: "sqlite", receipt: { selectionId: "sample-selection", requestId: args.requestId,
           access: "read_write", sessionId: "sample-" + ++host.serial, name: "Sample shop", path: "", created: true,
@@ -220,7 +224,7 @@ export function multiHost() {
         const pageId = "inventory-" + session + "-" + ++host.serial, schemaVersion = space.schemaVersion ?? 1;
         space[args.explorer ? "explorer" : "catalog"] = { pageId, schemaVersion };
         return { sessionId: session, pageId, schemaVersion, offset: 0, hasNext: false,
-          objects: ["customers", "order_items", space.renamed ?? "orders", "products"].map(name => ({
+          objects: host.emptyCatalog ? [] : ["customers", "order_items", space.renamed ?? "orders", "products"].map(name => ({
             name, kind: "table", objectId: pageId + "-" + name, strict: false, withoutRowid: false, columnCount: 1,
           })) };
       }
@@ -756,6 +760,47 @@ export async function verifyMultiConnection(browser, origin, watch) {
     assert.ok(!(await files.locator("body").innerText()).includes("/fixture/"), "no full path in the transfer chooser");
   } finally {
     await files.close();
+  }
+
+  const storage = await browser.newPage({ viewport: { width: 900, height: 620 } });
+  watch(storage);
+  try {
+    await storage.addInitScript({ content: "window.hostBlankFixture = true; (" + multiHost.toString() + ")();" +
+      "window.host.profileIssue = 'local profile storage is unavailable';" +
+      "window.host.sampleIssue = { kind: 'permission', message: 'The sample needs a private temporary folder.' };" });
+    await storage.goto(origin);
+    const home = storage.getByRole("region", { name: "Home", exact: true });
+    const explorer = storage.getByRole("complementary", { name: "Explorer" });
+    for (const view of [home, explorer]) await view.getByText(/Can’t access saved profiles/).waitFor();
+    const open = home.getByRole("button", { name: "Try a sample database" });
+    await open.click();
+    await storage.getByText(/sample needs a private temporary folder/).waitFor();
+    await storage.evaluate(() => {
+      window.host.profileIssue = "/fixture/private/path";
+      window.host.sampleIssue = "lost reply";
+    });
+    await explorer.getByRole("button", { name: "Reload profiles" }).click();
+    await home.getByText(/Couldn’t load saved profiles/).waitFor();
+    assert.ok(!(await storage.locator("body").innerText()).includes("/fixture/private"));
+    await open.click();
+    await storage.getByText(/Check Explorer before trying again/).waitFor();
+    assert.equal(await storage.evaluate(() => window.host.calls.filter(c => c.cmd === "sqlite_sample_open").length), 2);
+    await storage.evaluate(() => { window.host.profileIssue = null; });
+    await home.getByRole("button", { name: "Reload profiles" }).click();
+    await home.getByRole("heading", { name: "Set up your first connection" }).waitFor();
+    assert.equal(await storage.getByRole("button", { name: "Reload profiles" }).count(), 0);
+    await storage.evaluate(() => { window.host.emptyCatalog = true; });
+    await home.getByRole("button", { name: "SQLite file", exact: true }).click();
+    const localFile = storage.getByRole("dialog", { name: "Open database file" });
+    await localFile.getByRole("button", { name: "Choose file…" }).click();
+    await localFile.getByRole("radio", { name: "Read and write" }).check();
+    await localFile.getByRole("button", { name: "Open database" }).click();
+    await explorer.getByText(/Use New SQL editor to run CREATE TABLE/).waitFor();
+    await explorer.getByRole("button", { name: "New SQL editor", exact: true }).click();
+    await storage.getByRole("textbox", { name: "SQL editor Query 1", exact: true }).waitFor();
+    assert.equal(await storage.evaluate(() => window.host.calls.filter(c => c.cmd === "sqlite_editor_run").length), 0);
+  } finally {
+    await storage.close();
   }
 
   const sample = await browser.newPage({ viewport: { width: 760, height: 500 } });
