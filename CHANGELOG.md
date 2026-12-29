@@ -6,6 +6,8 @@ This file records user-visible changes, newest first.
 
 ## Unreleased
 
+Fixed a Windows Store permission check that could prevent saved profiles from loading and **Try a sample database** from opening. DataStratum now explains common storage errors and how to create a table in an empty SQLite file.
+
 ## 0.1.4 — 2026-12-28
 
 The Microsoft Store package now requests the Visual C++ desktop runtime so DataStratum can start on Windows PCs that lack `VCRUNTIME140_1.dll`. See the [Windows repair steps](docs/guide/install.md#windows-reports-a-missing-visual-c-dll) for earlier installations.

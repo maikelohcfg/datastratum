@@ -20,6 +20,14 @@ In this SQL Server example, **Server code 18456** points to a rejected login. Ch
   <img src="../images/connection-error-light.png" width="1280" alt="The connection test reports Database authentication failed with server code 18456.">
 </picture>
 
+## Saved profiles and the sample database fail on Windows
+
+The Microsoft Store build of 0.1.4 can reject Windows permissions on its own app data. A SQLite file that you choose yourself can still open. A new file starts with no tables. See [Create your first SQLite table](local-files.md#create-your-first-sqlite-table).
+
+1. Keep the app installed. Resetting or uninstalling can remove settings and history. Keep your folder permissions private.
+2. Check the [Microsoft Store edition](install.md#microsoft-store-package-on-windows) for updates. After updating, reopen DataStratum and choose **Reload profiles** if the message remains.
+3. If the error persists, check free space and whether your Windows account can use its local app data and temporary folders. When reporting the issue, include your app version and the message, with personal paths and connection details removed.
+
 ## I cannot open a file
 
 1. Confirm the path and format. If the file changed or moved, choose it again. For SQLite, choose **Open existing** when checking whether a previous create attempt succeeded.
